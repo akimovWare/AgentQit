@@ -7,6 +7,8 @@
   files separately from readable attempts.
 - Preserve run ID, trace context and environment in workspace timeout results
   and completed journal entries.
+- Record requested and effective inputs in CLI and session journals, validate
+  each invocation once and apply handler masking to product CLI plans.
 
 ## 0.1.3 - 2026-11-24
 

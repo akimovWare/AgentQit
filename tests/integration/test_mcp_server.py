@@ -12,6 +12,7 @@ from mcp import Client, StdioServerParameters
 
 from qa_mcp.server import create_server
 from qa_runtime.application import WorkspaceApplication
+from qa_runtime.handlers.http import HttpOperationHandler
 from qa_runtime.models import HttpResult
 
 pytestmark = pytest.mark.anyio
@@ -130,6 +131,53 @@ async def test_host_and_caller_can_authorize_a_fake_qa_write(workspace_files):
         )
         assert not result.is_error and result.structured_content["result"]["status_code"] == 201
         assert calls == ["POST"]
+
+
+async def test_mcp_session_records_requested_and_effective_input_once(workspace_files, monkeypatch):
+    profile = workspace_files / "profile.yaml"
+    profile.write_text(json.dumps(json.loads(profile.read_text()) | {"defaults": {"warehouse": "7"}}))
+    catalog = workspace_files / "operations.yaml"
+    operations = json.loads(catalog.read_text())
+    operations["operations"][0]["parameters"] = {
+        "quantity": {"type": "integer", "default": 3, "minimum": 1, "location": "query"},
+        "warehouse": {"type": "integer", "location": "query"},
+    }
+    catalog.write_text(json.dumps(operations))
+    validations, calls = [], []
+
+    class Handler(HttpOperationHandler):
+        def validate_input(self, plan, params):
+            validations.append(dict(params))
+
+    monkeypatch.setattr("qa_runtime.bootstrap.HttpOperationHandler", Handler)
+
+    class Port:
+        async def send(self, request, context):
+            calls.append(request.query)
+            return HttpResult(status_code=200, body={})
+
+        async def aclose(self):
+            pass
+
+    server = create_server(
+        workspace_files, application_factory=lambda ws, allowed: WorkspaceApplication(ws, http_factory=Port)
+    )
+    async with Client(server) as client:
+        opened = await client.call_tool("open_session", {})
+        sid = opened.structured_content["result"]["session_id"]
+        args = {"operation_id": "items.list", "session_id": sid}
+        for inputs in ({}, {"quantity": "3"}):
+            assert not (await client.call_tool("observe_operation", args | {"inputs": inputs})).is_error
+        rejected = await client.call_tool("observe_operation", args | {"inputs": {"quantity": 0}})
+        assert rejected.is_error and rejected.structured_content["error"]["execution_outcome"] == "not_sent"
+        detail = await client.call_tool("read_evidence", {"session_id": sid, "detail": True})
+        *records, invalid = detail.structured_content["result"]["attempts"]
+        assert invalid["input"] == {} and invalid["requested_input"] == {"quantity": 0}
+        assert invalid["result"]["error"]["execution_outcome"] == "not_sent"
+        assert [record["requested_input"] for record in records] == [{}, {"quantity": "3"}]
+        assert [record["input"] for record in records] == calls == validations == [{"quantity": 3, "warehouse": 7}] * 2
+        summary = await client.call_tool("read_evidence", {"session_id": sid})
+        assert all("requested_input" not in item for item in summary.structured_content["result"]["attempts"])
 
 
 async def test_actual_stdio_process_keeps_protocol_stdout_clean(workspace_files):

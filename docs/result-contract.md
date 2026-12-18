@@ -99,6 +99,30 @@ to the engine. Backend/browser calls using that session share a durable journal;
 returned `evidence` contains retained record paths. Cancellation can leave a pending
 attempt whose outcome must be investigated.
 
+### Requested and effective input
+
+Use `qa run show --run-dir <directory> --full` or MCP `read_evidence` with
+`detail: true` to compare two redacted views of a journaled invocation.
+
+- `requested_input` holds the caller's parsed parameters before defaults and
+  type conversion. An empty object means no parameters were supplied.
+- `input` holds the normalized parameters passed to the handler, including
+  profile and operation defaults, before credentials are resolved. If an integer
+  parameter defaults to 3, both `{}` and `{"quantity":"3"}` produce `quantity: 3`
+  in this view.
+
+The runtime applies the handler's input masking and recursive redaction to
+both views. Browser fill values stay masked. A credential reference can appear
+by name without its secret value. The pending record is durable before the
+handler runs. A checkpoint has no execution parameters.
+
+Session attempts rejected during admission or validation still count against
+`maxOperations`. Their completed record has an empty `input` and an error with
+`execution_outcome: not_sent`. Product CLI input validation failures do not
+create a pending attempt. Earlier v1 journals without `requested_input` remain
+readable. Their single `input` field is preserved as written and may contain
+either caller parameters or resolved values. No second view is inferred.
+
 ### Journal byte limit and recovery
 
 Each journal file can contain up to 20,000,000 UTF-8 bytes, including formatting
@@ -111,10 +135,10 @@ When a completed record exceeds the limit, the caller still receives the operati
 result and a warning. The journal keeps the attempt and run IDs, correlation,
 status, exit code, execution outcome and retry advice. The environment and error
 code remain available unless either exceeds 16 KiB, in which case that value
-becomes `[omitted]`. The
-record's `omitted: "result"` marks missing result and diagnostic detail. If the
-summary with input exceeds 128 KiB, `omitted: "input_and_result"` marks the missing
-input too. The outer record's `result` remains a completed envelope. A null
+becomes `[omitted]`. The record's `omitted: "result"` marks missing result and
+diagnostic detail. If the summary with both inputs exceeds 128 KiB,
+`omitted: "input_and_result"` marks both views as missing. The outer record's
+`result` remains a completed envelope. A null
 envelope on disk means the attempt is still pending.
 
 `qa run show --run-dir <directory>` and MCP `read_evidence` list oversized files

@@ -48,13 +48,15 @@ class EvidenceRecord(BaseModel):
     attempt_id: str = Field(default_factory=lambda: f"attempt_{uuid.uuid4().hex}")
     operation_id: str
     input: dict[str, Any] = Field(default_factory=dict)
+    requested_input: dict[str, Any] | None = None
     started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     result: CommandResult | None = None
     omitted: Literal["result", "input_and_result"] | None = None
 
     def payload(self) -> dict[str, Any]:
-        # Ordinary v1 records keep their existing shape.
-        return self.model_dump(mode="json", warnings="error", exclude={"omitted"} if self.omitted is None else None)
+        # Missing requested_input identifies legacy records. An empty request is meaningful.
+        absent = {key for key in ("requested_input", "omitted") if getattr(self, key) is None}
+        return self.model_dump(mode="json", warnings="error", exclude=absent)
 
 
 def content_digest(value: Any) -> str:
@@ -83,6 +85,7 @@ def _compact(payload: dict[str, Any]) -> bytes:
     encoded = _encode(payload)
     if len(encoded) > budget:
         payload.update(input={}, omitted="input_and_result")
+        payload.pop("requested_input", None)
         encoded = _encode(payload)
     return encoded
 
@@ -119,11 +122,23 @@ class RunStore:
         with self._directory_descriptor() as directory:
             return self._manifest(directory)
 
-    def begin(self, operation_id: str, params: dict[str, Any]) -> EvidenceRecord:
+    def begin(
+        self,
+        operation_id: str,
+        params: dict[str, Any],
+        *,
+        requested_input: dict[str, Any] | None = None,
+        started_at: datetime | None = None,
+    ) -> EvidenceRecord:
         try:
             with self._directory_descriptor() as directory:
                 self._manifest(directory)
-                record = EvidenceRecord(operation_id=operation_id, input=self.redactor.redact(params))
+                record = EvidenceRecord(
+                    operation_id=operation_id,
+                    started_at=started_at or datetime.now(UTC),
+                    input=self.redactor.redact(params),
+                    requested_input=self.redactor.redact(requested_input) if requested_input is not None else None,
+                )
                 name = self._record_path(record.attempt_id).name
                 payload = record.payload()
                 record = self._record(payload, name)
@@ -159,6 +174,9 @@ class RunStore:
                         update={
                             "operation_id": self.redactor.redact(existing.operation_id),
                             "input": self.redactor.redact(existing.input),
+                            "requested_input": self.redactor.redact(existing.requested_input)
+                            if existing.requested_input is not None
+                            else None,
                             "result": redact_command_result(public, self.redactor),
                         }
                     )
@@ -220,7 +238,7 @@ class RunStore:
 
     def _record(self, payload: dict[str, Any], name: str) -> EvidenceRecord:
         try:
-            required = EvidenceRecord.model_fields.keys() - {"omitted"}
+            required = EvidenceRecord.model_fields.keys() - {"omitted", "requested_input"}
             if not isinstance(payload, dict) or not required <= payload.keys():
                 raise self._invalid_failure()
             record = EvidenceRecord.model_validate(payload)
