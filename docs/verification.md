@@ -164,3 +164,5 @@ active. Local reports, trust material, credentials, journals, and caches remain
 outside version control and distribution archives.
 
 See [interface accounting](interface-comparison.md) and [release checks](releases.md).
+
+The [blind Orders evaluation](orders-evaluation.md) checks scripted claims against task evidence in both builds.
