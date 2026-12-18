@@ -3,12 +3,13 @@ from __future__ import annotations
 from collections.abc import Iterable
 from difflib import get_close_matches
 from pathlib import Path
-from typing import Any
+from typing import Any, Unpack
 
 import yaml
 from pydantic import ValidationError
 
 from qa_runtime.contracts import ExitCode
+from qa_runtime.discovery import SearchFilters, matching
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.models import CodecDefinition, OperationDefinition, ParameterDefinition, RegistryDocument
 from qa_runtime.security import SecretRedactor
@@ -134,21 +135,35 @@ class OperationRegistry:
         return description
 
     @staticmethod
-    def _summary(operation: OperationDefinition) -> dict[str, object]:
-        return {
+    def _summary(operation: OperationDefinition, include_parameters: bool) -> dict[str, object]:
+        summary = {
             "id": operation.id,
             "kind": operation.kind,
             "purpose": operation.purpose,
             "mutating": operation.mutating,
             "admission": operation.admission,
         }
+        if include_parameters:
+            summary.update(
+                requiredParameters=sorted(name for name, field in operation.parameters.items() if field.required),
+                optionalParameters=sorted(name for name, field in operation.parameters.items() if not field.required),
+            )
+        return summary
 
-    def search_page(self, query: str = "", *, limit: int = 20, offset: int = 0) -> dict[str, Any]:
-        if not 1 <= limit <= 100 or offset < 0 or len(query) > 256:
+    def search_page(
+        self,
+        query: str = "",
+        *,
+        limit: int = 20,
+        offset: int = 0,
+        include_parameters: bool = False,
+        **filters: Unpack[SearchFilters],
+    ) -> dict[str, Any]:
+        if type(limit) is not int or type(offset) is not int or not 1 <= limit <= 100 or offset < 0:
             raise RuntimeFailure(ExitCode.INVALID_INPUT, "DISCOVERY_INPUT_INVALID", "Invalid search bounds")
-        matches = self._matching(search=query)
+        matches = matching(self.operations(), query, **filters)
         return {
-            "operations": [self._summary(item) for item in matches[offset : offset + limit]],
+            "operations": [self._summary(item, include_parameters) for item in matches[offset : offset + limit]],
             "total": len(matches),
             "offset": offset,
             "limit": limit,
@@ -157,62 +172,12 @@ class OperationRegistry:
     def summaries(
         self,
         *,
-        mutating: bool | None = None,
-        admissions: set[str] | None = None,
-        kinds: set[str] | None = None,
         search: str | None = None,
-        services: set[str] | None = None,
+        **filters: Unpack[SearchFilters],
     ) -> list[dict[str, object]]:
-        matches = self._matching(
-            mutating=mutating,
-            admissions=admissions,
-            kinds=kinds,
-            search=search,
-            services=services,
-        )
-        return [
-            {
-                **self._summary(operation),
-                "requiredParameters": sorted(
-                    name for name, parameter in operation.parameters.items() if parameter.required
-                ),
-                "optionalParameters": sorted(
-                    name for name, parameter in operation.parameters.items() if not parameter.required
-                ),
-            }
-            for operation in matches
-        ]
-
-    def _matching(
-        self,
-        *,
-        mutating: bool | None = None,
-        admissions: set[str] | None = None,
-        kinds: set[str] | None = None,
-        search: str | None = None,
-        services: set[str] | None = None,
-    ) -> list[OperationDefinition]:
-        operations = self.operations()
-        available_kinds = {operation.kind for operation in operations}
-        invalid_kinds = sorted((kinds or set()) - available_kinds)
-        if invalid_kinds:
-            raise RuntimeFailure(
-                ExitCode.INVALID_INPUT,
-                "INVALID_KIND_FILTER",
-                f"unknown operation kinds: {', '.join(invalid_kinds)}",
-                source="registry",
-                details={"available": sorted(available_kinds)},
-            )
-        query = (search or "").strip().casefold()
-        return [
-            operation
-            for operation in operations
-            if (mutating is None or operation.mutating is mutating)
-            and (not admissions or operation.admission in admissions)
-            and (not kinds or operation.kind in kinds)
-            and (not query or query in operation.id.casefold() or query in operation.purpose.casefold())
-            and (not services or (operation.kind == "http" and operation.config.get("service") in services))
-        ]
+        """Preserve the complete product listing for consumers without pagination."""
+        matches = matching(self.operations(), "" if search is None else search, **filters)
+        return [self._summary(item, True) for item in matches]
 
     def operations(self) -> tuple[OperationDefinition, ...]:
         return tuple(self._operations[operation_id] for operation_id in self.ids())

@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
-from typing import Any, Final, Self
+from typing import Any, Final, Literal, Self
 
 import anyio
 from pydantic import BaseModel
@@ -109,9 +109,31 @@ class AgentQit:
             raise RuntimeError("Enter and use AgentQit within its async context")
         return self._app
 
-    async def search(self, query: str = "", *, limit: int = 20, offset: int = 0) -> OperationPage:
-        """Search bounded catalog metadata without building a runtime."""
-        return OperationPage.model_validate(self._application().list_operations(query, limit=limit, offset=offset))
+    async def search(
+        self,
+        query: str = "",
+        *,
+        limit: int = 20,
+        offset: int = 0,
+        kinds: list[str] | None = None,
+        services: list[str] | None = None,
+        admissions: list[str] | None = None,
+        mutating: bool | None = None,
+        mode: Literal["ranked", "substring"] = "ranked",
+    ) -> OperationPage:
+        """Filter and search bounded catalog metadata without building a runtime."""
+        return OperationPage.model_validate(
+            self._application().list_operations(
+                query,
+                limit=limit,
+                offset=offset,
+                kinds=kinds,
+                services=services,
+                admissions=admissions,
+                mutating=mutating,
+                mode=mode,
+            )
+        )
 
     async def describe(self, operation_id: str) -> OperationDefinition:
         """Read a detached typed definition with sensitive defaults masked."""

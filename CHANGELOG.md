@@ -38,6 +38,10 @@
 - Offer [SQLite evidence](docs/workspaces.md#session-evidence-storage) for new
   sessions. Preserve default file storage, inspect either format with
   `qa run show`, and compare both stores in the offline benchmark.
+- Share [ranked discovery and filters](docs/interface-comparison.md#discovery)
+  across CLI, Python and MCP. Product CLI searches support bounded pages.
+  Plain and filter-only product listings remain complete. Substring mode
+  preserves literal matching and ID order.
 
 ## 0.1.3 - 2026-11-24
 

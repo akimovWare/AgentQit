@@ -39,6 +39,17 @@ for pending records, restart, redaction, scoped reads, ordering and concurrency.
 process before commit, check database and sidecar permissions, and exercise
 lock contention. Workspace tests cover cancellation and failed completion.
 
+## Catalog search
+
+The [offline discovery benchmark](interface-comparison.md#offline-retrieval-experiment)
+needs no tokenizer download, model or service. The shared interface test covers
+ranked and substring modes, filters, paging, admission and the legacy product
+listing. CI checks the reviewed labels, exact baseline IDs and serialized sizes.
+
+```sh
+uv run pytest tests/integration/test_catalog_search.py tests/integration/test_mcp_server.py
+```
+
 ## CLI compatibility
 
 The [CLI baseline](../tests/fixtures/compatibility/cli-v1.json) was captured from
@@ -153,3 +164,5 @@ active. Local reports, trust material, credentials, journals, and caches remain
 outside version control and distribution archives.
 
 See [interface accounting](interface-comparison.md) and [release checks](releases.md).
+
+The [blind Orders evaluation](orders-evaluation.md) checks scripted claims against task evidence in both builds.

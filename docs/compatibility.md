@@ -27,6 +27,18 @@ support matrix. See [verification](verification.md).
 Profile filenames are user choices. `qa.yaml` and the generated `profile.yaml` use
 the same schema. Credentials remain in their explicitly selected external source.
 
+## Catalog discovery
+
+[Catalog search](interface-comparison.md#discovery) now ranks results by
+default. Use `--mode substring` or `mode="substring"` for the earlier literal
+matching and ID order. Existing discovery fields remain available. A
+product CLI `--search` request now returns at most 20 matches by default.
+Use `--limit` and `--offset` and compare the next offset with `total` to
+read every match. Unpaged product listings without search options retain
+the full result, including filter-only calls. Unknown HTTP service filters
+now produce `INVALID_SERVICE_FILTER` instead of a silent empty result.
+Use declared service keys with exact case. Blank filter entries are invalid.
+
 ## Session journal backup and rollback
 
 The optional v1 workspace field [`sessions.evidenceBackend`](workspaces.md#session-evidence-storage)

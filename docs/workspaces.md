@@ -11,6 +11,7 @@ With AgentQit installed (see [distribution](distribution.md)):
 ```sh
 qa workspace init --directory ./sample-qa --name sample
 qa workspace list --workspace ./sample-qa
+qa workspace list --workspace ./sample-qa --query items --kind http --service api --read-only --limit 5
 qa workspace describe items.list --workspace ./sample-qa
 qa workspace doctor items.list --workspace ./sample-qa
 qa workspace plan items.list --workspace ./sample-qa
@@ -337,6 +338,10 @@ on session close. No resource replacement automatically repeats an operation.
 See the [runtime benchmark](runtime-benchmark.md) for measured costs.
 
 ## MCP discovery size
+
+Workspace CLI, MCP and Python use the same [ranked search and filters](interface-comparison.md#discovery).
+Use `--mode substring` for literal matching. Inspect the selected ID with
+`qa workspace describe` and verify its contract before execution.
 
 A backend workspace advertises 10 tools: six catalog/execution tools and four task/
 evidence tools. Configuring `browser` adds `observe_page`, `browser_action`, and
