@@ -109,7 +109,10 @@ def test_encoded_completion_limit_includes_utf8_formatting_and_metadata(tmp_path
 
 def test_large_input_and_error_keep_outcome_and_retry_advice(tmp_path, monkeypatch):
     monkeypatch.setattr("qa_runtime.evidence.MAX_EVIDENCE_BYTES", 4096)
-    store = RunStore(tmp_path)
+    redactor = SecretRedactor()
+    redactor.register("http")
+    redactor.register("retry")
+    store = RunStore(tmp_path, redactor=redactor)
     store.initialize(_scope())
     attempt = store.begin("example.read", {"note": "x" * 3600})
     result = CommandResult.failure(
@@ -122,6 +125,7 @@ def test_large_input_and_error_keep_outcome_and_retry_advice(tmp_path, monkeypat
             code="TIMEOUT",
             message="x" * 4000,
             details={"password": "private-canary"},
+            http_status=503,
             execution_outcome="unknown",
             retry_advice="read_state_first",
         ),
@@ -133,8 +137,33 @@ def test_large_input_and_error_keep_outcome_and_retry_advice(tmp_path, monkeypat
     assert saved.result.status == "timeout" and saved.result.exit_code == result.exit_code
     assert saved.result.error.code == "TIMEOUT" and saved.result.error.execution_outcome == "unknown"
     assert saved.result.error.retry_advice == "read_state_first"
+    assert saved.result.error.http_status == 503
     assert "private-canary" not in path.read_text()
     assert result.error.details and len(result.warnings) == 2
+
+
+def test_journal_reserves_room_for_operation_identity_and_bounds_free_form_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr("qa_runtime.evidence.MAX_EVIDENCE_BYTES", 4096)
+    store = RunStore(tmp_path)
+    store.initialize(_scope())
+    with pytest.raises(RuntimeFailure) as caught:
+        store.begin("界" * 680, {})
+    assert caught.value.code == "EVIDENCE_INPUT_TOO_LARGE" and caught.value.execution_outcome == "not_sent"
+    assert store.records() == ()
+
+    attempt = store.begin("example.read", {})
+    result = CommandResult.failure(
+        command="invoke example.read",
+        run_id="run_example",
+        environment="x" * 4096,
+        duration_ms=5,
+        exit_code=ExitCode.ENVIRONMENT_UNAVAILABLE,
+        error=ErrorItem(code="x" * 4096, message="large", execution_outcome="confirmed"),
+    )
+    store.finish(attempt, result)
+    saved = store.records()[0]
+    assert saved.omitted == "result" and saved.result.error.execution_outcome == "confirmed"
+    assert saved.result.environment == saved.result.error.code == "[omitted]"
 
 
 def test_existing_oversized_entry_is_reported_without_parsing_or_repair(tmp_path):

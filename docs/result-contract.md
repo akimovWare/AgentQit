@@ -92,10 +92,14 @@ attempt whose outcome must be investigated.
 Each journal file can contain up to 20,000,000 UTF-8 bytes, including formatting
 and metadata after redaction. If the manifest or pending input exceeds this limit,
 the command returns `EVIDENCE_INPUT_TOO_LARGE` (exit 2, `not_sent`) before dispatch.
+The encoded operation ID may use at most one quarter of the budget because the
+completion repeats it in the command and needs room for outcome metadata.
 
 When a completed record exceeds the limit, the caller still receives the operation
 result and a warning. The journal keeps the attempt and run IDs, correlation,
-status, exit code and any error code, execution outcome and retry advice. The
+status, exit code, execution outcome and retry advice. The environment and error
+code remain available unless either exceeds 16 KiB, in which case that value
+becomes `[omitted]`. The
 record's `omitted: "result"` marks missing result and diagnostic detail. If the
 summary with input exceeds 128 KiB, `omitted: "input_and_result"` marks the missing
 input too. The outer record's `result` remains a completed envelope. A null

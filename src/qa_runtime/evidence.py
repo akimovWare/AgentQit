@@ -11,13 +11,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from qa_runtime.contracts import CommandResult, ExitCode
 from qa_runtime.errors import RuntimeFailure
-from qa_runtime.security import SecretRedactor
+from qa_runtime.security import Redactor, SecretRedactor, redact_command_result
 
 MAX_EVIDENCE_BYTES = 20_000_000
 _OMISSION_WARNING = "Evidence exceeded the journal byte limit. Detail was omitted. Do not repeat the operation."
@@ -57,16 +57,12 @@ class EvidenceRecord(BaseModel):
         return self.model_dump(mode="json", warnings="error", exclude={"omitted"} if self.omitted is None else None)
 
 
-class EvidenceRedactor(Protocol):
-    def redact(self, value: Any) -> Any: ...
-
-
 def content_digest(value: Any) -> str:
     encoded = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str).encode()
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _encode(data: dict[str, Any]) -> bytes:
+def _encode(data: dict[str, Any] | str) -> bytes:
     return json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False).encode()
 
 
@@ -80,8 +76,12 @@ def _compact(payload: dict[str, Any]) -> bytes:
             key: error[key] for key in ("code", "retryable", "http_status", "execution_outcome", "retry_advice")
         }
         result["error"]["message"] = "Error detail omitted due to the journal byte limit"
+    budget = min(MAX_EVIDENCE_BYTES, 128 * 1024)
+    for metadata, key in ((result, "environment"), (result["error"], "code")):
+        if metadata and len(_encode(metadata[key])) > budget // 8:
+            metadata[key] = "[omitted]"
     encoded = _encode(payload)
-    if len(encoded) > min(MAX_EVIDENCE_BYTES, 128 * 1024):
+    if len(encoded) > budget:
         payload.update(input={}, omitted="input_and_result")
         encoded = _encode(payload)
     return encoded
@@ -94,7 +94,7 @@ class RunStore:
     so independent processes do not overwrite one shared list of steps.
     """
 
-    def __init__(self, directory: Path, *, redactor: EvidenceRedactor | None = None) -> None:
+    def __init__(self, directory: Path, *, redactor: Redactor | None = None) -> None:
         self.directory = directory.expanduser().absolute()
         self.redactor = redactor if redactor is not None else SecretRedactor()
         self._scope: EvidenceScope | None = None
@@ -152,8 +152,17 @@ class RunStore:
                         raise self._conflict_failure()
                     if result.command not in {f"invoke {record.operation_id}", f"checkpoint {record.operation_id}"}:
                         raise self._conflict_failure()
-                    completed = existing.model_copy(update={"result": result})
-                    payload = self.redactor.redact(completed.payload())
+                    # Redact serialized values, preserving protocol keys and retry enums
+                    # even if a registered secret happens to match one of them.
+                    public = CommandResult.model_validate(result.model_dump(mode="json", warnings="error"))
+                    completed = existing.model_copy(
+                        update={
+                            "operation_id": self.redactor.redact(existing.operation_id),
+                            "input": self.redactor.redact(existing.input),
+                            "result": redact_command_result(public, self.redactor),
+                        }
+                    )
+                    payload = completed.payload()
                     self._record(payload, path.name)
                     encoded = _encode(payload)
                     if len(encoded) > MAX_EVIDENCE_BYTES:
@@ -260,7 +269,9 @@ class RunStore:
     @classmethod
     def _publish_new(cls, directory: int, name: str, data: dict[str, Any]) -> None:
         encoded = _encode(data)
-        if len(encoded) > MAX_EVIDENCE_BYTES:
+        # A completion repeats the ID in its command. Reserve half the budget
+        # for the run identity, trace, outcome and compact diagnostics.
+        if len(encoded) > MAX_EVIDENCE_BYTES or len(_encode(data.get("operation_id", ""))) > MAX_EVIDENCE_BYTES // 4:
             raise RuntimeFailure(
                 ExitCode.INVALID_INPUT,
                 "EVIDENCE_INPUT_TOO_LARGE",

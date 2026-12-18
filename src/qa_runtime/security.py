@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from threading import RLock
-from typing import Any
+from typing import Any, Protocol
 
 from qa_runtime.contracts import CommandResult
 
@@ -123,7 +123,11 @@ class SecretRedactor:
         return normalized in SENSITIVE_KEYS or normalized.endswith("authtoken")
 
 
-def redact_command_result(result: CommandResult, redactor: SecretRedactor | None = None) -> CommandResult:
+class Redactor(Protocol):
+    def redact(self, value: Any) -> Any: ...
+
+
+def redact_command_result(result: CommandResult, redactor: Redactor | None = None) -> CommandResult:
     """Sanitize every free-form public field without changing protocol enums or numbers."""
     selected = redactor if redactor is not None else SecretRedactor()
     updates = {
@@ -139,8 +143,6 @@ def redact_command_result(result: CommandResult, redactor: SecretRedactor | None
         )
     if result.correlation is not None:
         updates["correlation"] = result.correlation.model_copy(
-            update={
-                name: selected.redact_text(getattr(result.correlation, name)) for name in ("trace_id", "traceparent")
-            }
+            update={name: selected.redact(getattr(result.correlation, name)) for name in ("trace_id", "traceparent")}
         )
     return result.model_copy(update=updates)
