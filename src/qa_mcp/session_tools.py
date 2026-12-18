@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
+import anyio
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.types import CallToolResult, ToolAnnotations
@@ -20,7 +21,7 @@ def register_session_tools(server: MCPServer) -> None:
         return tool_result(await ctx.request_context.lifespan_context.open_session(browser=browser))
 
     @server.tool(annotations=_LOCAL)
-    def read_evidence(
+    async def read_evidence(
         session_id: SessionId,
         ctx: Context[WorkspaceApplication],
         limit: Annotated[int, Field(ge=1, le=100)] = 20,
@@ -29,7 +30,8 @@ def register_session_tools(server: MCPServer) -> None:
     ) -> CallToolResult:
         """Read task evidence summaries; request detail selectively. A pending attempt never authorizes a repeat."""
         app = ctx.request_context.lifespan_context
-        return read_result(
+        return await anyio.to_thread.run_sync(
+            read_result,
             "session evidence",
             lambda: app.sessions.evidence(
                 session_id,

@@ -42,7 +42,7 @@ def test_offline_runtime_and_journal_report(tmp_path):
     raw = output.read_text()
     assert "fixture-user" not in raw and "fixture-value" not in raw
     report = json.loads(raw)
-    schema = json.loads((ROOT / "docs/schemas/runtime-benchmark-v1.json").read_text())
+    schema = json.loads((ROOT / "docs/schemas/runtime-benchmark-v2.json").read_text())
     Draft202012Validator.check_schema(schema)
     Draft202012Validator(schema).validate(report)
 
@@ -68,8 +68,18 @@ def test_offline_runtime_and_journal_report(tmp_path):
     for row in report["evidence"]:
         storage = row["storage_bytes"]
         assert storage > 200 * row["record_bytes"]  # Includes the manifest.
-        assert row["summary"] == {"pages": 1, "records": 1, "files_read": 201, "bytes_decoded": storage}
-        assert row["traversal"] == {"pages": 10, "records": 200, "files_read": 2010, "bytes_decoded": 10 * storage}
+        manifest = storage - 200 * row["record_bytes"]
+        one = {"pages": 1, "records": 1, "metadata_checks": 200}
+        assert row["initial_summary"] == {**one, "files_read": 201, "bytes_decoded": storage}
+        assert row["summary"] == {**one, "files_read": 1, "bytes_decoded": manifest}
+        assert row["detail"] == {**one, "files_read": 2, "bytes_decoded": manifest + row["record_bytes"]}
+        assert row["traversal"] == {
+            "pages": 10,
+            "records": 200,
+            "metadata_checks": 2000,
+            "files_read": 10,
+            "bytes_decoded": 10 * manifest,
+        }
     for row in report["runtime"] + report["evidence"]:
         for timing in row["timing_ms"].values():
             assert timing["p50"] == timing["p95"]  # One sample. No wall-clock gate.

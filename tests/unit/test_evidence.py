@@ -493,3 +493,109 @@ def test_symlinks_are_rejected_without_changing_the_target(tmp_path: Path, targe
         assert list(real.iterdir()) == []
     else:
         assert outside.read_bytes() == original
+
+
+def test_indexed_pages_preserve_order_offsets_and_detail(tmp_path):
+    store = RunStore(tmp_path)
+    store.initialize(_scope())
+    assert store.page() == {"attempts": [], "total": 0, "offset": 0, "limit": 20}
+    instant = datetime(2026, 1, 1, tzinfo=UTC)
+    records = [
+        store.begin("example.read", {"n": n}, requested_input={"n": str(n)}, started_at=instant) for n in range(5)
+    ]
+    ids = sorted(item.attempt_id for item in records)
+    pages = [store.page(limit=2, offset=offset) for offset in (0, 2, 4, 6)]
+    assert [item["attempt_id"] for page in pages for item in page["attempts"]] == ids
+    assert all(page["total"] == 5 for page in pages)
+    assert pages[3]["attempts"] == []
+    assert all(item["result"] is None for page in pages for item in page["attempts"])
+    pages[0]["attempts"][0]["input_keys"].clear()
+    assert store.page(limit=1)["attempts"][0]["input_keys"] == ["n"]
+    first = store.get(ids[0])
+    store.finish(first, _result())
+    assert store.page(limit=1)["attempts"][0]["result"]["status"] == "success"
+    assert store.page(limit=1, detail=True)["attempts"] == [store.get(ids[0]).payload()]
+    assert store.page(offset=1, limit=2, detail=True)["attempts"] == [store.get(name).payload() for name in ids[1:3]]
+    for bounds in ({"limit": 0}, {"limit": 101}, {"offset": -1}):
+        with pytest.raises(RuntimeFailure, match="bounds"):
+            store.page(**bounds)
+    with pytest.raises(RuntimeFailure):
+        store.get("../manifest")
+
+
+def test_index_refresh_follows_cross_process_replace_and_append(tmp_path):
+    store = RunStore(tmp_path)
+    store.initialize(_scope())
+    original = store.begin("example.read", {"n": 0})
+    assert store.page()["attempts"][0]["result"] is None
+    script = """
+from pathlib import Path
+import sys
+from qa_runtime.contracts import CommandResult
+from qa_runtime.evidence import RunStore
+store = RunStore(Path(sys.argv[1]))
+record = store.get(sys.argv[2])
+store.finish(record, CommandResult.model_validate_json(sys.argv[3]))
+store.begin("example.read", {"n": 1})
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), original.attempt_id, _result().model_dump_json()],
+        check=True,
+        timeout=60,
+    )
+    page = store.page()
+    assert page["total"] == 2
+    assert page["attempts"][0]["result"]["status"] == "success"
+    assert page["attempts"][1]["result"] is None
+    assert RunStore(tmp_path).page() == page
+
+
+def test_interrupted_refresh_recovers_and_revalidates_scope_and_storage(tmp_path, monkeypatch):
+    store = RunStore(tmp_path)
+    store.initialize(_scope())
+    first = store.begin("example.read", {"n": 0})
+    store.page()
+    second = store.begin("example.read", {"n": 1})
+    original = store._index_entry
+
+    def interrupted(directory, name):
+        entry = original(directory, name)
+        if entry.attempt_id == second.attempt_id:
+            raise OSError("interrupted")
+        return entry
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_index_entry", interrupted)
+        with pytest.raises(RuntimeFailure):
+            store.page()
+    assert store.page()["total"] == 2
+    path = Path(store.reference(second.attempt_id))
+    previous = path.read_bytes()
+    path.write_bytes(b"!" * len(previous))
+    with pytest.raises(RuntimeFailure):
+        store.page(limit=1)
+    path.write_bytes(previous)
+    assert store.page()["total"] == 2
+    path.unlink()
+    path.symlink_to(store.reference(first.attempt_id))
+    with pytest.raises(RuntimeFailure):
+        store.page()
+    path.unlink()
+    assert store.page()["total"] == 1
+    manifest = store.manifest().model_copy(update={"scope": _scope(profile="different")})
+    (tmp_path / "manifest.json").write_text(manifest.model_dump_json())
+    for fetch in (store.page, partial(store.get, first.attempt_id)):
+        with pytest.raises(RuntimeFailure) as caught:
+            fetch()
+        assert caught.value.code == "EVIDENCE_SCOPE_MISMATCH"
+
+
+def test_large_summary_metadata_is_loaded_only_for_the_selected_entry(tmp_path):
+    store = RunStore(tmp_path)
+    store.initialize(_scope())
+    key = "x" * (17 * 1024)
+    item = store.begin("example.read", {key: "secret-body"})
+    summary = store.page()["attempts"][0]
+    assert summary["input_keys"] == [key] and "secret-body" not in json.dumps(summary)
+    assert store._index[f"{item.attempt_id}.json"].summary is None
+    assert store.page(offset=1)["attempts"] == []

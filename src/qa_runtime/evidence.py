@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import hashlib
 import json
@@ -7,12 +8,17 @@ import os
 import re
 import stat
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import Any, Literal
+from threading import Lock
+from typing import Any, Literal, Protocol
 
+import anyio
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from qa_runtime.contracts import CommandResult, ExitCode
@@ -58,6 +64,92 @@ class EvidenceRecord(BaseModel):
         absent = {key for key in ("requested_input", "omitted") if getattr(self, key) is None}
         return self.model_dump(mode="json", warnings="error", exclude=absent)
 
+    def summary(self) -> dict[str, Any]:
+        payload = self.model_dump(mode="json", exclude={"input", "requested_input", "result"}, exclude_none=True)
+        payload["input_keys"] = list(self.input)
+        payload["result"] = None
+        if self.result is not None:
+            error = self.result.error
+            payload["result"] = {
+                "status": self.result.status,
+                "exit_code": self.result.exit_code,
+                "run_id": self.result.run_id,
+                "error": None
+                if error is None
+                else {
+                    "code": error.code,
+                    "execution_outcome": error.execution_outcome,
+                    "retry_advice": error.retry_advice,
+                },
+            }
+        return payload
+
+    def detail(self) -> dict[str, Any]:
+        if len(self.model_dump_json()) <= 128 * 1024:
+            return self.payload()
+        payload = self.model_dump(mode="json", exclude={"input", "requested_input", "result"}, exclude_none=True)
+        return {**payload, "result": None, "record_not_inlined": True}
+
+
+class PendingDurabilityFailure(RuntimeFailure):
+    """The pending name is visible but a directory sync failed. Never dispatch."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            ExitCode.ENVIRONMENT_UNAVAILABLE,
+            "EVIDENCE_UNAVAILABLE",
+            "Pending evidence was published but its durability could not be confirmed",
+            source="evidence",
+            execution_outcome="not_sent",
+        )
+
+
+class EvidenceStore(Protocol):
+    """Synchronous store boundary. Async applications offload its blocking operations."""
+
+    def initialize(self, scope: EvidenceScope) -> RunManifest: ...
+    def begin(
+        self,
+        operation_id: str,
+        params: dict[str, Any],
+        *,
+        requested_input: dict[str, Any] | None = None,
+        started_at: datetime | None = None,
+    ) -> EvidenceRecord: ...
+    def finish(self, record: EvidenceRecord, result: CommandResult) -> Path: ...
+    def get(self, attempt_id: str) -> EvidenceRecord: ...
+    def page(self, *, limit: int = 20, offset: int = 0, detail: bool = False) -> dict[str, Any]: ...
+    def reference(self, attempt_id: str) -> str: ...
+
+
+async def journal_io[T](function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """Drain a write before releasing its owner, even under direct asyncio cancellation."""
+    with anyio.CancelScope(shield=True):
+        worker = asyncio.create_task(anyio.to_thread.run_sync(partial(function, *args, **kwargs)))
+        cancelled = None
+        while not worker.done():
+            try:
+                # Waiting for completion separately keeps a late worker error
+                # from replacing a cancellation already delivered to the owner.
+                await asyncio.wait({worker})
+            except asyncio.CancelledError as error:
+                cancelled = error
+        if cancelled is not None:
+            raise cancelled from (None if worker.cancelled() else worker.exception())
+        return worker.result()
+
+
+@dataclass(frozen=True, slots=True)
+class _IndexedAttempt:
+    signature: tuple[int, ...]
+    started_at: datetime
+    attempt_id: str
+    summary: dict[str, Any] | None
+
+
+def _signature(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
 
 def content_digest(value: Any) -> str:
     encoded = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str).encode()
@@ -101,6 +193,8 @@ class RunStore:
         self.directory = directory.expanduser().absolute()
         self.redactor = redactor if redactor is not None else SecretRedactor()
         self._scope: EvidenceScope | None = None
+        self._index: dict[str, _IndexedAttempt] = {}
+        self._index_lock = Lock()
 
     def initialize(self, scope: EvidenceScope) -> RunManifest:
         try:
@@ -194,6 +288,71 @@ class RunStore:
         except (ValueError, TypeError) as error:
             raise self._invalid_failure() from error
         return path
+
+    def reference(self, attempt_id: str) -> str:
+        return str(self._record_path(attempt_id))
+
+    def get(self, attempt_id: str) -> EvidenceRecord:
+        name = self._record_path(attempt_id).name
+        with self._directory_descriptor() as directory:
+            self._manifest(directory)
+            return self._record(self._read(directory, name), name)
+
+    def _index_entry(self, directory: int, name: str) -> _IndexedAttempt:
+        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode):
+            raise self._invalid_failure()
+        if info.st_size > MAX_EVIDENCE_BYTES:
+            raise self._too_large_failure()
+        existing = self._index.get(name)
+        if existing is not None and existing.signature == _signature(info):
+            return existing
+        # An atomic completion may replace the name between stat and open.
+        # Associate the summary with the descriptor we actually decoded.
+        with self._file_descriptor(directory, name) as descriptor:
+            signature = _signature(os.fstat(descriptor))
+            item = self._record(self._read_descriptor(descriptor), name)
+        summary = item.summary()
+        # Large metadata stays on disk. Recreate it only for selected entries.
+        if len(_encode(summary)) > 16 * 1024:
+            summary = None
+        return _IndexedAttempt(signature, item.started_at, item.attempt_id, summary)
+
+    def page(self, *, limit: int = 20, offset: int = 0, detail: bool = False) -> dict[str, Any]:
+        if not 1 <= limit <= 100 or offset < 0:
+            raise RuntimeFailure(ExitCode.INVALID_INPUT, "EVIDENCE_INPUT_INVALID", "Invalid evidence page bounds")
+        try:
+            with self._index_lock, self._directory_descriptor() as directory:
+                self._manifest(directory)
+                index = {}
+                oversized = []
+                for name in os.listdir(directory):
+                    if not (name.startswith("attempt_") and name.endswith(".json")):
+                        continue
+                    try:
+                        index[name] = self._index_entry(directory, name)
+                    except RuntimeFailure as error:
+                        if error.code != "EVIDENCE_TOO_LARGE":
+                            raise
+                        oversized.append(self._record_path(name.removesuffix(".json")).stem)
+                # Publish only a complete index. Restarts, interrupted scans and
+                # changes from other processes recover from authoritative files.
+                self._index = index
+                ordered = sorted(index.values(), key=lambda item: (item.started_at, item.attempt_id))
+                attempts = []
+                for entry in ordered[offset : offset + limit]:
+                    if not detail and entry.summary is not None:
+                        attempts.append(deepcopy(entry.summary))
+                    else:
+                        name = self._record_path(entry.attempt_id).name
+                        item = self._record(self._read(directory, name), name)
+                        attempts.append(item.detail() if detail else item.summary())
+                page = {"attempts": attempts, "total": len(index), "offset": offset, "limit": limit}
+                if oversized:
+                    page["oversized_attempts"] = sorted(oversized)
+                return page
+        except (OSError, ValueError, TypeError) as error:
+            raise self._invalid_failure() from error
 
     def records(self, *, oversized_attempts: list[str] | None = None) -> tuple[EvidenceRecord, ...]:
         """Read valid attempts. Recovery callers explicitly collect oversized IDs."""
@@ -303,6 +462,12 @@ class RunStore:
             # Unlike O_EXCL followed by writes to the public name, link publishes a
             # complete file without replacing a manifest created by another process.
             os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+            try:
+                os.fsync(directory)
+            except OSError as error:
+                if name.startswith("attempt_"):
+                    raise PendingDurabilityFailure() from error
+                raise
         finally:
             with suppress(OSError):
                 os.unlink(temporary, dir_fd=directory)
@@ -313,6 +478,7 @@ class RunStore:
         try:
             cls._create(directory, temporary, encoded)
             os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
         finally:
             # Publication is the commit point. A cleanup failure must not turn a
             # completed record into a reported failure, and leftover temps are ignored.

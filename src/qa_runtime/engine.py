@@ -3,7 +3,7 @@ from __future__ import annotations
 import secrets
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from copy import deepcopy
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -22,7 +22,7 @@ from qa_runtime.security import SecretRedactor, redact_command_result
 _CLEANUP_TIMEOUT_SECONDS = 2.0
 
 # The second argument is absent when admission or input validation fails.
-type InputRecorder = Callable[[dict[str, Any], dict[str, Any] | None], None]
+type InputRecorder = Callable[[dict[str, Any], dict[str, Any] | None], Awaitable[None] | None]
 
 
 class QaRuntime:
@@ -127,11 +127,16 @@ class QaRuntime:
             try:
                 resolved = self._prepare(operation, params, allow_mutation=allow_mutation, capture_only=capture_only)
             except Exception:
-                if record_input is not None:
-                    record_input(requested, None)
+                if record_input is not None and (pending := record_input(requested, None)) is not None:
+                    await pending
                 raise
             if record_input is not None:
-                record_input(requested, self.public_input(operation_id, resolved))
+                # Untyped objects can retain nested references to caller data.
+                # Freeze the handler input before the journal yields to a worker.
+                resolved = deepcopy(resolved)
+                pending = record_input(requested, self.public_input(operation_id, resolved))
+                if pending is not None:
+                    await pending
             execution_started = True
             if capture_only:
                 result = await operation.handler.capture(operation.plan, context)
