@@ -33,6 +33,11 @@ runtime test suite.
 The standard suite also runs the [runtime and evidence benchmark](runtime-benchmark.md)
 with synthetic transports. It checks the report schema, operation outcomes,
 resource lifetimes and journal I/O counts without machine-specific latency limits.
+Both journal implementations run the same [store tests](../tests/unit/test_evidence.py)
+for pending records, restart, redaction, scoped reads, ordering and concurrency.
+[SQLite tests](../tests/unit/test_sqlite_evidence.py) also interrupt a separate
+process before commit, check database and sidecar permissions, and exercise
+lock contention. Workspace tests cover cancellation and failed completion.
 
 ## CLI compatibility
 

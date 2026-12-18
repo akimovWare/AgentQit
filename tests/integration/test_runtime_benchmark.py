@@ -42,7 +42,7 @@ def test_offline_runtime_and_journal_report(tmp_path):
     raw = output.read_text()
     assert "fixture-user" not in raw and "fixture-value" not in raw
     report = json.loads(raw)
-    schema = json.loads((ROOT / "docs/schemas/runtime-benchmark-v2.json").read_text())
+    schema = json.loads((ROOT / "docs/schemas/runtime-benchmark-v3.json").read_text())
     Draft202012Validator.check_schema(schema)
     Draft202012Validator(schema).validate(report)
 
@@ -64,10 +64,37 @@ def test_offline_runtime_and_journal_report(tmp_path):
                 assert counts[f"client_{event}"] == (expected if transport == "http" else 0)
                 assert counts[f"pool_{event}"] == (expected if transport == "db" else 0)
 
-    assert [row["record_bytes"] for row in report["evidence"]] == [8192, 65536]
+    assert [(row["record_bytes"], row["backend"]) for row in report["evidence"]] == [
+        (size, backend) for size in (8192, 65536) for backend in ("file", "sqlite")
+    ]
     for row in report["evidence"]:
         storage = row["storage_bytes"]
         assert storage > 200 * row["record_bytes"]  # Includes the manifest.
+        assert row["storage_min_bytes"] == storage == row["storage_max_bytes"]
+        if row["backend"] == "sqlite":
+            summary = row["summary"]
+            assert summary == row["initial_summary"] and summary["bytes_decoded"] < 1024
+            assert summary == {
+                "pages": 1,
+                "records": 1,
+                "connections": 1,
+                "selects": 3,
+                "payloads_read": 0,
+                "bytes_decoded": summary["bytes_decoded"],
+            }
+            assert row["detail"]["connections"] == row["detail"]["payloads_read"] == 1
+            assert row["detail"]["selects"] == 4
+            assert row["detail"]["bytes_decoded"] == 390 + row["record_bytes"]
+            traversal = row["traversal"]
+            assert traversal == {
+                "pages": 10,
+                "records": 200,
+                "connections": 10,
+                "selects": 30,
+                "payloads_read": 0,
+                "bytes_decoded": 3900 + 200 * (summary["bytes_decoded"] - 390),
+            }
+            continue
         manifest = storage - 200 * row["record_bytes"]
         one = {"pages": 1, "records": 1, "metadata_checks": 200}
         assert row["initial_summary"] == {**one, "files_read": 201, "bytes_decoded": storage}
@@ -100,7 +127,7 @@ def test_warmup_samples_are_discarded(monkeypatch):
     monkeypatch.setattr(benchmark, "runtime_sample", sample)
     monkeypatch.setattr(benchmark, "journal_sample", sample)
     report = asyncio.run(benchmark.benchmark("fixture-tree", 1, 2, benchmark.MOCK_ORIGIN))
-    assert len(calls) == 8 and set(calls.values()) == {3}
+    assert len(calls) == 10 and set(calls.values()) == {3}
     for row in report["runtime"] + report["evidence"]:
         assert row["timing_ms"]["batch"] == {"p50": 2, "p95": 4}
 

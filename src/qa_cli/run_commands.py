@@ -12,7 +12,7 @@ from qa_cli.results import failure_result, finish_command, internal_failure, loc
 from qa_cli.selection import evidence_scope, invocation_scope
 from qa_cli.settings import Settings
 from qa_runtime.errors import RuntimeFailure
-from qa_runtime.evidence import RunStore
+from qa_runtime.evidence import SQLITE_NAME, EvidenceStore, RunStore
 
 run_app = typer.Typer(help="Create and inspect private local evidence journals.", no_args_is_help=False)
 
@@ -47,7 +47,15 @@ def show_run(
 ) -> None:
     started = time.monotonic_ns()
     try:
-        store = RunStore(run_dir)
+        store: EvidenceStore
+        if (run_dir.expanduser() / SQLITE_NAME).exists():
+            # Inspect a task journal selected by its owner. Never create or
+            # migrate a database as part of recovery.
+            from qa_runtime.adapters.sqlite_evidence import SQLiteStore
+
+            store = SQLiteStore(run_dir)
+        else:
+            store = RunStore(run_dir)
         manifest = store.manifest()
         oversized: list[str] = []
         records = store.records(oversized_attempts=oversized)
@@ -66,7 +74,7 @@ def show_run(
                 "error": record.result.error.model_dump(exclude_none=True)
                 if record.result is not None and record.result.error is not None
                 else None,
-                "evidence": str(store.directory / f"{record.attempt_id}.json"),
+                "evidence": store.reference(record.attempt_id),
             }
             for record in records
         ]

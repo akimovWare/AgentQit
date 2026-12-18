@@ -95,7 +95,9 @@ after cleanup. Resource timeouts remain bounded and cleanup can report a
 partial result. Inspect session evidence before leaving the workspace, even
 after closing the task. Match `CommandResult.evidence` to `attempt_id` within
 that session. Session IDs and evidence references are opaque. The storage
-layout and cross-process session attachment are private.
+layout and cross-process session attachment are private. The workspace
+[storage selection](workspaces.md#session-evidence-storage) applies to every
+new session and keeps the Python result and paging contracts unchanged.
 
 ## Optional browser scope
 

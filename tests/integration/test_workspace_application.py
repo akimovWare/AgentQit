@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 import stat
 import sys
+from contextlib import closing
 from threading import Event
 
 import anyio
@@ -13,6 +15,7 @@ import pytest
 import yaml
 
 from qa_runtime.adapters.httpx import HttpxAdapter
+from qa_runtime.adapters.sqlite_evidence import SQLiteStore
 from qa_runtime.application import WorkspaceApplication
 from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
@@ -141,7 +144,7 @@ class RecordingPort:
 
 
 @pytest.fixture
-async def recorded_session(tmp_path):
+async def recorded_session(tmp_path, request):
     port = RecordingPort()
     app = WorkspaceApplication(
         workspace(tmp_path),
@@ -149,6 +152,7 @@ async def recorded_session(tmp_path):
         http_factory=lambda: port,
         mutations_allowed=True,
     )
+    app.sessions.settings.evidence_backend = getattr(request, "param", "file")
     try:
         yield app, port, (await app.open_session()).result["session_id"]
     finally:
@@ -170,6 +174,7 @@ def assert_execution_identity(app, port, sid, result):
     assert saved["error"] == (result.error.model_dump(mode="json") if result.error else None)
 
 
+@pytest.mark.parametrize("recorded_session", ["file", "sqlite"], indirect=True)
 async def test_overall_budget_records_uncertain_write_and_closes_resources(recorded_session):
     app, port, sid = recorded_session
     app.workspace.manifest.limits.operation_timeout_seconds = 0.02
@@ -271,6 +276,7 @@ async def test_workspace_evidence_precedes_credential_substitution(tmp_path, mon
         await app.aclose()
 
 
+@pytest.mark.parametrize("recorded_session", ["file", "sqlite"], indirect=True)
 async def test_external_cancellation_keeps_a_pending_attempt_and_releases_session(recorded_session):
     app, port, sid = recorded_session
     port.hang = True
@@ -376,6 +382,7 @@ async def test_vault_workspace_plan_is_lazy_and_execution_uses_the_selected_envi
 
 
 @pytest.mark.parametrize("cancel", ["task", "worker_failure", "scope", "deadline"])
+@pytest.mark.parametrize("recorded_session", ["file", "sqlite"], indirect=True)
 async def test_stalled_pending_write_never_dispatches_after_cancellation(recorded_session, monkeypatch, cancel):
     app, port, sid = recorded_session
     store = app.sessions._lookup(sid).journal
@@ -532,6 +539,7 @@ async def test_session_open_reserves_one_slot_and_releases_it_after_failed_initi
         await app.aclose()
 
 
+@pytest.mark.parametrize("recorded_session", ["file", "sqlite"], indirect=True)
 async def test_finish_worker_completes_before_cancelled_cleanup(recorded_session, monkeypatch):
     app, port, sid = recorded_session
     store = app.sessions._lookup(sid).journal
@@ -557,3 +565,119 @@ async def test_finish_worker_completes_before_cancelled_cleanup(recorded_session
         await task
     assert store.records()[0].result.result["body"]["id"] == "order-example"
     assert len(port.calls) == port.closed == 1
+
+
+@pytest.mark.parametrize("recorded_session", ["sqlite"], indirect=True)
+async def test_sqlite_contention_never_dispatches_and_preserves_known_completion(recorded_session):
+    app, port, sid = recorded_session
+    session = app.sessions._lookup(sid)
+    journal = session.journal
+    assert isinstance(journal, SQLiteStore)
+    with closing(sqlite3.connect(journal.path, autocommit=True)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        denied = await app.invoke("orders.create", {}, allow_mutation=True, session_id=sid)
+        assert denied.error.code == "EVIDENCE_BUSY" and denied.error.execution_outcome == "not_sent"
+        assert not port.calls and journal.records() == () and session.operation_count == 0
+        writer.execute("ROLLBACK")
+        send = port.send
+
+        async def blocked_completion(request, context):
+            assert SQLiteStore(journal.directory).records()[0].result is None
+            writer.execute("BEGIN IMMEDIATE")
+            return await send(request, context)
+
+        port.send = blocked_completion
+        result = await app.invoke("orders.create", {}, allow_mutation=True, session_id=sid)
+        assert result.exit_code == 0 and result.result["body"]["id"] == "order-example"
+        assert not result.evidence and "completion failed" in result.warnings[0]
+        assert len(port.calls) == session.operation_count == 1
+        writer.execute("ROLLBACK")
+    assert journal.records()[0].result is None
+
+
+@pytest.mark.parametrize("recorded_session", ["sqlite"], indirect=True)
+async def test_cancel_during_sqlite_lock_wait_drains_connection_without_dispatch(recorded_session, monkeypatch):
+    app, port, sid = recorded_session
+    session = app.sessions._lookup(sid)
+    journal = session.journal
+    started = Event()
+    connect = sqlite3.connect
+    connections = []
+
+    def traced(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        connections.append(db)
+        db.set_trace_callback(lambda sql: started.set() if sql == "BEGIN IMMEDIATE" else None)
+        return db
+
+    with closing(connect(journal.path, autocommit=True)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", traced)
+            patch.setattr("qa_runtime.adapters.sqlite_evidence._BUSY_SECONDS", 5)
+            task = asyncio.create_task(app.invoke("orders.create", {}, allow_mutation=True, session_id=sid))
+            try:
+                assert await anyio.to_thread.run_sync(started.wait, 3)
+                task.cancel()
+                await asyncio.sleep(0)
+                assert not port.calls and not task.done()
+            finally:
+                writer.execute("ROLLBACK")
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    assert session.operation_count == 1 and not port.calls
+    assert session.active_calls == 0 and port.closed == 1
+    assert len(connections) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        _ = connections[0].in_transaction
+    assert SQLiteStore(journal.directory).records()[0].result is None
+
+
+async def test_explicit_sqlite_selection_and_local_recovery_leave_file_history_unchanged(tmp_path):
+    from typer.testing import CliRunner
+
+    from qa_cli.app import app as cli
+
+    ws = workspace(tmp_path)
+    assert ws.manifest.sessions.evidence_backend == "file"
+    file_app = WorkspaceApplication(ws, env={})
+    try:
+        first = (await file_app.open_session()).result
+        history = file_app.sessions._lookup(first["session_id"]).journal.directory
+        original = (history / "manifest.json").read_bytes()
+    finally:
+        await file_app.aclose()
+    manifest = tmp_path / "agentqit.yaml"
+    data = yaml.safe_load(manifest.read_text())
+    data["sessions"] = {"evidenceBackend": "unknown"}
+    manifest.write_text(yaml.safe_dump(data))
+    with pytest.raises(RuntimeFailure):
+        Workspace.load(tmp_path)
+    data["sessions"] = {"evidenceBackend": "sqlite"}
+    manifest.write_text(yaml.safe_dump(data))
+    app = WorkspaceApplication(Workspace.load(tmp_path), env={"ORDERS_TOKEN": "synthetic"}, http_factory=RecordingPort)
+    try:
+        session = (await app.open_session()).result
+        sid = session["session_id"]
+        result = await app.invoke("orders.get", {"id": 3}, session_id=sid)
+        assert result.exit_code == 0 and result.evidence[0].startswith("attempt_")
+        store = app.sessions._lookup(sid).journal
+        store.begin("orders.create", {"password": "private-canary"})
+        assert isinstance(store, SQLiteStore)
+    finally:
+        await app.aclose()
+    for full in [[], ["--full"]]:
+        shown = CliRunner().invoke(cli, ["run", "show", "--run-dir", session["journal"], *full])
+        assert shown.exit_code == 0 and not shown.stderr and "private-canary" not in shown.stdout
+        assert str(tmp_path) not in shown.stdout
+        evidence = json.loads(shown.stdout)["result"]
+        assert evidence["pending_count"] == 1
+        completed, pending = evidence["attempts"]
+        assert completed["attempt_id"] == result.evidence[0]
+        assert pending["input"] == {"password": "***"}
+        if full:
+            assert completed["result"] == result.model_dump(mode="json")
+        else:
+            assert completed["evidence"] == result.evidence[0]
+    assert (history / "manifest.json").read_bytes() == original
+    assert not list(history.glob("*.sqlite3"))

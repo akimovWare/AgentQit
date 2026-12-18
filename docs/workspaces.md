@@ -193,6 +193,47 @@ An uncertain write timeout returns `execution_outcome: unknown` with
 `retry_advice: read_state_first`. Cleanup problems are warnings and do not erase a
 known operation result.
 
+## Session evidence storage
+
+By default every MCP or Python task session has a file journal. To use SQLite
+for new sessions, add the following selection to `agentqit.yaml`. If you
+already have a `sessions` section, keep the existing limits in that section.
+
+```yaml
+sessions:
+  evidenceBackend: sqlite
+```
+
+The accepted values are `file` and `sqlite`. Restart the host after editing
+the manifest. Each session has its own private journal directory under
+`.agentqit/runs/<session_id>/journal`. SQLite uses the standard Python
+driver and a local `evidence.sqlite3` file. Use a local filesystem with
+reliable locking, atomic writes and synchronization. Keep the workspace
+private to the current OS user. Directory and database modes are 0700 and
+0600. Browser artifacts remain separate, under the same session owner.
+
+The setting leaves all existing journals in place. It does not change
+product CLI `--run-dir` writes or add a journal to one-shot workspace CLI
+calls. Use MCP `read_evidence` or Python `session.evidence()` during the
+task. A SQLite attempt ID belongs to its session. To inspect a closed
+journal locally, set `JOURNAL` to the exact retained journal directory
+and run the following commands in a private terminal.
+
+```sh
+qa run show --run-dir "$JOURNAL"
+qa run show --run-dir "$JOURNAL" --full
+```
+
+These commands recognize the stored format and do not resume a session.
+They can display large, sensitive inputs and observations. SQLite can
+recover an interrupted transaction on open. A pending record calls for
+an independent check of application state before considering a retry.
+
+For the [measured trade-offs](runtime-benchmark.md#sqlite-comparison),
+compare your workload on the target filesystem before changing the default.
+See [backup and rollback](compatibility.md#session-journal-backup-and-rollback)
+and [evidence semantics](result-contract.md#browser-and-task-evidence).
+
 ## Resource lifetime within a session
 
 Repeated reads of the same compatible operation in one task session share a

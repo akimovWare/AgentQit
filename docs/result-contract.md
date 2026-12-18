@@ -97,8 +97,9 @@ is not a claim about backend effects.
 Session IDs identify task state; `run_id` identifies an individual operation. The
 execution context carries the optional task session without adding transport logic
 to the engine. Backend/browser calls using that session share a durable journal.
-CLI and MCP return retained record paths in `evidence`. The Python API returns
-opaque attempt IDs. Cancellation can leave a pending attempt whose outcome
+CLI and MCP return retained file paths in `evidence` for file journals.
+[SQLite sessions](workspaces.md#session-evidence-storage) and the Python API
+return opaque attempt IDs scoped to the task. Cancellation can leave a pending attempt whose outcome
 must be investigated.
 
 ### Completion and cleanup
@@ -113,7 +114,8 @@ cleanup warning. External cancellation during dispatch can leave a pending
 attempt and does not authorize replay.
 
 The session reserves a slot before starting a pending write. If the write
-fails before publication, that slot is released. Once a file name is visible,
+fails before publication, that slot is released. For the default file
+journal, once a file name is visible,
 the attempt counts even if its directory sync fails. Dispatch waits for both
 file and directory synchronization, then checks cancellation and session
 state again. A workspace deadline that expires during this wait reports
@@ -121,15 +123,27 @@ state again. A workspace deadline that expires during this wait reports
 but its durability could not be confirmed. Inspect the attempt and the target
 state before taking further action.
 
+SQLite commits a pending transaction before the cancellation and session
+checks that precede dispatch. It uses rollback journals and
+`synchronous=EXTRA`. Each lock wait has a 250 ms budget. A blocked pending
+write can return `EVIDENCE_BUSY` (exit 4, `not_sent`). The host never
+automatically resubmits the operation. If completion cannot commit, inspect
+the returned warning and the retained attempt. Only a matching pending
+record can transition to completed. Competing finishers cannot overwrite
+a committed result.
+
 ### Evidence pages
 
 `read_evidence` keeps the existing `attempts`, `total`, `offset`, `limit`,
 `session_id` and optional `oversized_attempts` fields. Records sort by start
 time and then by attempt ID. Limits range from 1 to 100. Offsets past the
-last record return an empty page. Each request reflects a fresh directory
-scan, so concurrent insertions can shift offsets between requests.
+last record return an empty page. Concurrent insertions can shift offsets
+between requests. SQLite reads the count and ordered page within one
+transaction. Ordinary summaries use the index without loading full
+payloads. Detail reads load the selected records. A summary over 16 KiB
+is rebuilt from the selected record.
 
-The first page validates the manifest and records, then builds an in-memory
+For files, each page scans the directory. The first page validates the manifest and records, then builds an in-memory
 summary index. Later pages still verify scope and check each file's identity,
 size and timestamps. New and changed files are decoded again. Ordinary
 summaries reuse cached metadata. A summary larger than 16 KiB is reconstructed
@@ -165,7 +179,7 @@ either caller parameters or resolved values. No second view is inferred.
 
 ### Journal byte limit and recovery
 
-Each journal file can contain up to 20,000,000 UTF-8 bytes, including formatting
+Each encoded manifest or record can contain up to 20,000,000 UTF-8 bytes, including formatting
 and metadata after redaction. If the manifest or pending input exceeds this limit,
 the command returns `EVIDENCE_INPUT_TOO_LARGE` (exit 2, `not_sent`) before dispatch.
 The encoded operation ID may use at most one quarter of the budget because the

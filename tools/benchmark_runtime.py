@@ -8,10 +8,11 @@ import json
 import math
 import os
 import platform
+import sqlite3
 import subprocess
 import threading
 from collections import Counter
-from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager, closing, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from inspect import iscoroutinefunction
@@ -25,6 +26,7 @@ import asyncpg
 import httpx
 
 from qa_runtime import application, evidence
+from qa_runtime.adapters import sqlite_evidence
 from qa_runtime.application import WorkspaceApplication
 from qa_runtime.compiler import CatalogCompiler
 from qa_runtime.contracts import CommandResult
@@ -78,7 +80,7 @@ def http_origin(loopback):
 
 
 @asynccontextmanager
-async def workspace(origin=MOCK_ORIGIN):
+async def workspace(origin=MOCK_ORIGIN, *, backend="file"):
     """A fresh application, config and private journal root for each sample."""
     with TemporaryDirectory() as directory:
         root = Path(directory)
@@ -120,6 +122,8 @@ async def workspace(origin=MOCK_ORIGIN):
                 ],
             },
         }
+        if backend != "file":
+            files["agentqit.yaml"]["sessions"] = {"evidenceBackend": backend}
         for name, config in files.items():
             (root / name).write_text(json.dumps(config), encoding="utf-8")
         env = {"BENCH_USER": "fixture-user", "BENCH_PASS": "fixture-value"}
@@ -283,17 +287,40 @@ def journal_fixture(size: int):
     return result
 
 
-async def read_pages(app, session_id, limit, expected, durations, stage):
-    counts = Counter()
+@contextmanager
+def read_probes(backend, counts):
+    """Count application reads and JSON inputs, independently of OS cache behavior."""
+
+    def decode(encoded):
+        counts["bytes_decoded"] += len(encoded)
+        return json.loads(encoded)
+
+    codec = SimpleNamespace(loads=decode, dumps=json.dumps)
+    if backend == "sqlite":
+        connect = sqlite3.connect
+        counts["payloads_read"] = 0
+
+        def observe(statement):
+            if statement.startswith("SELECT "):
+                counts["selects"] += 1
+                if "finished, payload FROM attempts" in statement:
+                    counts["payloads_read"] += 1
+
+        def open_connection(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            counts["connections"] += 1
+            db.set_trace_callback(observe)
+            return db
+
+        with patch.object(sqlite3, "connect", open_connection), patch.object(sqlite_evidence, "json", codec):
+            yield
+        return
+
     read = RunStore._read_descriptor
 
     def read_file(descriptor):
         counts["files_read"] += 1
         return read(descriptor)
-
-    def decode(encoded):
-        counts["bytes_decoded"] += len(encoded)
-        return json.loads(encoded)
 
     class FileProbes:
         def __getattr__(self, name):
@@ -303,14 +330,19 @@ async def read_pages(app, session_id, limit, expected, durations, stage):
             counts["metadata_checks"] += 1
             return os.stat(*args, **kwargs)
 
-    attempts = []
-    detail = stage == "detail"
     with (
         patch.object(RunStore, "_read_descriptor", staticmethod(read_file)),
         patch.object(evidence, "os", FileProbes()),
-        patch.object(evidence, "json", SimpleNamespace(loads=decode, dumps=json.dumps)),
-        timed(durations, stage),
+        patch.object(evidence, "json", codec),
     ):
+        yield
+
+
+async def read_pages(app, session_id, limit, expected, durations, stage):
+    counts = Counter()
+    attempts = []
+    detail = stage == "detail"
+    with read_probes(app.sessions.settings.evidence_backend, counts), timed(durations, stage):
         for offset in range(0, len(expected), limit):
             page = await journal_io(app.sessions.evidence, session_id, limit=limit, offset=offset, detail=detail)
             assert page["total"] == RECORDS and page["offset"] == offset
@@ -322,10 +354,10 @@ async def read_pages(app, session_id, limit, expected, durations, stage):
     return dict(counts)
 
 
-async def journal_sample(size):
+async def journal_sample(size, backend="file"):
     durations = Counter()
     result = journal_fixture(size)
-    async with workspace() as app:
+    async with workspace(backend=backend) as app:
         # Keep the manifest's serialized timestamp length identical even on whole seconds.
         with patch.object(evidence, "datetime", SimpleNamespace(now=lambda tz: result.started_at)):
             session = success(await app.open_session())
@@ -349,13 +381,19 @@ async def journal_sample(size):
                 )
                 ids.append(attempt.attempt_id)
         files = {path.name: path.stat().st_size for path in Path(session["journal"]).iterdir()}
-        assert all(files[f"{attempt_id}.json"] == size for attempt_id in ids)
+        if backend == "file":
+            assert all(files[f"{attempt_id}.json"] == size for attempt_id in ids)
         initial = await read_pages(app, session_id, 1, ids[:1], durations, "initial_summary")
         summary = await read_pages(app, session_id, 1, ids[:1], durations, "summary")
         detail = await read_pages(app, session_id, 1, ids[:1], durations, "detail")
         traversal = await read_pages(app, session_id, PAGE_SIZE, ids, durations, "traversal")
         success(await app.close_session(session_id))
+        if backend == "sqlite":
+            with closing(sqlite3.connect(journal.path.as_uri() + "?mode=ro", uri=True)) as db:
+                saved = db.execute("SELECT attempt_id, length(payload) FROM attempts WHERE finished=1")
+                assert dict(saved) == dict.fromkeys(ids, size)
     return {
+        "backend": backend,
         "record_bytes": size,
         "storage_bytes": sum(files.values()),
         "initial_summary": initial,
@@ -375,12 +413,21 @@ async def benchmark(revision, warmups, samples, origin):
         for _ in range(warmups):
             await workload(*args)
         rows = [await workload(*args) for _ in range(samples)]
+        # Random attempt IDs can change SQLite B-tree page occupancy. Keep
+        # measured file sizes separate from deterministic application counters.
+        storage = sorted(row.pop("storage_bytes") for row, _ in rows if "storage_bytes" in row)
         counts, stages = rows[0]
         assert all(row == counts and totals.keys() == stages.keys() for row, totals in rows)
+        if storage:
+            counts.update(
+                storage_bytes=storage[(len(storage) - 1) // 2],
+                storage_min_bytes=storage[0],
+                storage_max_bytes=storage[-1],
+            )
         return {**counts, "timing_ms": {stage: percentiles([times[stage] for _, times in rows]) for stage in stages}}
 
     return {
-        "schema_version": "qa.runtime-benchmark/v2",
+        "schema_version": "qa.runtime-benchmark/v3",
         "revision": revision,
         "python": platform.python_version(),
         "system": platform.system(),
@@ -393,7 +440,9 @@ async def benchmark(revision, warmups, samples, origin):
             for transport in ("http", "db")
             for mode in ("single", "shared", "independent")
         ],
-        "evidence": [await measure(journal_sample, size) for size in RECORD_BYTES],
+        "evidence": [
+            await measure(journal_sample, size, backend) for size in RECORD_BYTES for backend in ("file", "sqlite")
+        ],
     }
 
 

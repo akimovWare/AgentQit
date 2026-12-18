@@ -27,6 +27,32 @@ support matrix. See [verification](verification.md).
 Profile filenames are user choices. `qa.yaml` and the generated `profile.yaml` use
 the same schema. Credentials remain in their explicitly selected external source.
 
+## Session journal backup and rollback
+
+The optional v1 workspace field [`sessions.evidenceBackend`](workspaces.md#session-evidence-storage)
+defaults to `file`. Setting it to `sqlite` affects newly opened sessions
+only. There is no automatic migration, copying, or fallback on failed
+writes. The public result schema and existing file-journal format are unchanged.
+
+1. Finish tasks and stop all hosts and writers before copying anything.
+   After an interruption, preserve the entire session directory, including
+   any SQLite rollback journal (`evidence.sqlite3-journal`). Never delete a
+   sidecar to clear a lock or copy only a live database.
+2. Copy the manifest and complete private `.agentqit/runs` tree to an
+   access-controlled backup. Preserve the session directory names, ownership
+   and permissions. Include browser artifacts only in storage approved for
+   their sensitive contents. Check retention policies before making copies.
+3. Test a restore in a separate private directory using the same runtime
+   version and original session names. Run `qa run show --run-dir` with
+   the restored journal directory. Check the case, attempt IDs, pending
+   count and retained outcomes. Avoid merging files from different backups.
+4. To return to files, remove `evidenceBackend` and restart the host. Remove
+   the field before installing an older build that rejects unknown keys.
+   Keep a compatible build available for inspecting existing SQLite journals.
+   Restore a backup with hosts stopped into an empty location. A restored
+   journal provides evidence only and does not restore active sessions or
+   reverse external writes.
+
 ## Backend dependency transition
 
 The smaller default is prepared in Git for the next minor series. Published

@@ -8,7 +8,8 @@
 - Bounded discovery, typed input descriptions, and offline planning.
 - [Async Python embedding](python-api.md) with managed workspaces and task sessions.
 - Agent-controlled Playwright through task-owned MCP and Python sessions.
-- Context isolation, scoped references, evidence journals, and private artifacts.
+- Context isolation, scoped references, [file and SQLite journals](workspaces.md#session-evidence-storage),
+  and private artifacts.
 - Versioned configuration schemas, plugin contracts, and package validation.
 
 ## Development priorities
