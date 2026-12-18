@@ -193,6 +193,34 @@ An uncertain write timeout returns `execution_outcome: unknown` with
 `retry_advice: read_state_first`. Cleanup problems are warnings and do not erase a
 known operation result.
 
+## Resource lifetime within a session
+
+Repeated reads of the same compatible operation in one task session share a
+compiled plan and its HTTP client or PostgreSQL pool. The first use composes
+the runtime once, including when callers arrive together. Each invocation
+gets a separate run ID, trace, input validation and journal attempt. HTTP
+cookies can persist between those reads. Separate sessions have independent
+credential sources, clients, cookies, pools and redactors.
+
+Reuse applies to built-in read-only HTTP GET, HEAD and OPTIONS operations
+without caller-supplied headers or credential-body fields, and built-in
+read-only database queries without custom column decoders. Credentials can
+come from the declared environment bindings. Vault, custom composition,
+injected ports, writes, browser handlers and other operations keep their
+per-call runtimes. Offline plans and doctor checks never open a client or pool.
+
+The owner checks the loaded profile, selected operation, auth configuration
+and previously used environment credentials before reuse. A changed value
+retires the previous owner. A change during setup can return
+`SESSION_CONFIGURATION_CHANGED` before dispatch. Review the new operation
+before invoking it. File edits require a workspace reload. For a different
+task or identity, start a new session to keep journals and cookies separate.
+
+Explicit close returns `SESSION_BUSY` during active work. Expiry and shutdown
+stop new calls and wait for active leases to finish before closing resources.
+Cancelling a call retires its shared runtime. Cleanup warnings are available
+on session close. No resource replacement automatically repeats an operation.
+See the [runtime benchmark](runtime-benchmark.md) for measured costs.
 
 ## MCP discovery size
 

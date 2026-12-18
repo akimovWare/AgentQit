@@ -33,6 +33,18 @@ are task-owned rather than selected from profile services/clusters. Its explicit
 dependencies participate in onboarding. Unknown custom bindings do not gain
 implicit access to new profile fields.
 
+Standalone calls build and close their own runtimes. In a task session,
+only [compatible built-in reads](workspaces.md#resource-lifetime-within-a-session)
+share resources. The v1 plugin contract gives no concurrency guarantees for
+custom handlers, auth or TLS. A custom runtime factory or `ProductPlugin`
+subclass retains a per-operation lifetime, even for standard HTTP operations.
+Factories should construct fresh mutable components on each call.
+
+Kafka producers are cached per cluster only within their owning adapter.
+Kafka calls keep per-operation runtimes, so session calls do not share
+producers. Each consume or checkpoint creates and stops a separate consumer
+to isolate assignments, offsets and other mutable state.
+
 `InputRedactor.redact_input(plan, params)` can supply a safe input representation
 for plans/journals without changing actual execution input. Browser fill masks plain
 text values in these representations; credentials use references and lazy resolution.

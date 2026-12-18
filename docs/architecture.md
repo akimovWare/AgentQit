@@ -41,6 +41,13 @@ admission and prepares input once. If a journal is attached, the runtime
 records a pending attempt before dispatch and persists the returned outcome
 before awaiting resource cleanup. Session ownership stays with the workspace.
 
+`SessionRuntimes` owns a detached runtime per compatible built-in read
+operation in a task session. The application borrows a lease for execution
+and evidence completion. Replacement stops new leases on the retired owner,
+which closes after its last borrower returns. Calls without a session and
+custom product factories retain single-use runtime ownership. See
+[session resource lifetime](workspaces.md#resource-lifetime-within-a-session).
+
 The engine is transport-neutral. Handlers compile typed requests and execute them
 through adapters. Core imports neither CLI nor application-specific product code.
 CLI discovers plugins through `qa_runtime.products`; a versioned `ProductPlugin`

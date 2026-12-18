@@ -79,3 +79,29 @@ each page decoded the entire journal again.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 8 KiB | 1,638,790 | 16,387,900 | 272.58 | 27.38 / 40.94 | 299.86 / 419.18 |
 | 64 KiB | 13,107,590 | 131,075,900 | 215.66 | 68.04 / 76.36 | 602.76 / 911.46 |
+
+## Session reuse comparison
+
+The same mock workloads ran on Linux with CPython 3.12.16, one warmup
+and five samples per case. The immediate baseline used tree
+`6d51762f1232ceab04742504f1cf19a92c2e99fe`. The session reuse run used
+`--revision 6d51762f+issue-17-session-leases-working-tree`.
+
+For 100 reads in one session, runtime builds, compilations, client or pool
+creations, and closes each fell from 100 to 1. All 100 acquisitions and
+handler executions still occurred. For 100 independent sessions each count
+remained 100. Single reads still built and closed one runtime.
+
+| 100 reads | Setup p50 before / after (ms) | End-to-end p50 before / after (ms) | End-to-end p95 before / after (ms) |
+| --- | ---: | ---: | ---: |
+| HTTP shared | 76.71 / 1.00 | 301.22 / 221.89 | 422.16 / 250.02 |
+| HTTP independent | 83.87 / 78.18 | 367.84 / 362.94 | 439.46 / 384.39 |
+| PostgreSQL shared | 28.08 / 0.19 | 321.56 / 189.01 | 402.34 / 367.05 |
+| PostgreSQL independent | 17.59 / 20.14 | 171.07 / 268.19 | 237.50 / 358.65 |
+
+The shared-session p50 improved on both transports. Independent PostgreSQL
+sessions were slower in this run. These timings include local journal I/O
+and vary with host load. Setup measures only runtime construction. Lease
+checks remain in end-to-end time, and session closure is included in
+`batch`. Shared-session batch p50 changed from 302.80 to 224.14 ms for
+HTTP and from 323.08 to 191.75 ms for PostgreSQL.

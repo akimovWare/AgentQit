@@ -95,6 +95,17 @@ class OperationRegistry:
     def ids(self) -> list[str]:
         return sorted(self._operations)
 
+    def snapshot(self, operation_id: str) -> OperationRegistry:
+        """Detach a selected plan from subsequent edits to the source catalog."""
+        return OperationRegistry(
+            RegistryDocument(
+                apiVersion="qa.runtime/v1",
+                kind="OperationRegistry",
+                operations=[self.get(operation_id).model_copy(deep=True)],
+                codecs={name: codec.model_copy(deep=True) for name, codec in self._codecs.items()},
+            )
+        )
+
     def describe(self, operation_id: str) -> dict[str, Any]:
         document = self.get(operation_id).model_dump(mode="json", by_alias=True)
         redactor = SecretRedactor()

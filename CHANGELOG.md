@@ -16,6 +16,9 @@
 - Share operation execution and discovery across product CLI, workspace CLI
   and MCP. Persist known outcomes before cleanup and preserve them with
   warnings if evidence completion or cleanup fails.
+- Reuse compiled plans, HTTP clients and database pools for compatible reads
+  in one task session. Retire stale owners on configuration or identity changes
+  and drain active leases before shutdown.
 
 ## 0.1.3 - 2026-11-24
 
