@@ -9,6 +9,39 @@ Supported interpreters are standard CPython 3.12, 3.13, and 3.14 on macOS and Li
 The commands below select Python 3.12; use `--python 3.13` or `--python 3.14` to
 select another supported version.
 
+## Choose dependencies for a source build
+
+This checkout prepares a smaller default installation for the **next minor
+series**. Published 0.1.x packages keep their original backend dependencies.
+The source still carries 0.1.3 development metadata. Use the Git revision or
+an explicitly built local wheel to test this change. Keep the existing
+`>=0.1,<0.2` index constraint until you choose to migrate. The new extras
+below apply to this source build and any release that announces them.
+
+| Selection | Included capabilities |
+| --- | --- |
+| `agentqit` | CLI, MCP stdio, Python API, HTTP, built-in auth, YAML discovery and Kubernetes reads through a separately configured `kubectl` |
+| `agentqit[postgres]` | PostgreSQL through asyncpg |
+| `agentqit[kafka]` | Kafka consume, publish and offsets through aiokafka, with JKS truststore support |
+| `agentqit[s3]` | S3 request signing through botocore |
+| `agentqit[protobuf]` | Descriptor-set codecs for selected database columns or Kafka values |
+| `agentqit[browser]` | Playwright Python bindings. Provision the browser binary separately. |
+| `agentqit[postgres,kafka,s3,protobuf]` | The previous default backend dependency set |
+| `agentqit[full]` | All of the above Python dependencies, including Playwright |
+
+Combine extras as needed, for example `agentqit[kafka,protobuf]`. JSON, UTF-8
+and base64 codecs require no extra. The base includes the safe XML parser used
+by S3 handlers, including those with an injected transport. Kubernetes requires
+a trusted executable and explicit context. No extra installs that executable.
+
+A mixed registry can be searched and described in the base installation.
+Planning or invoking a selected operation requires its adapter and selected
+codecs. Whole-registry `qa config validate` selects every operation. An absent
+SDK returns exit 4, `OPTIONAL_DEPENDENCY_UNAVAILABLE`, the required extra and
+`execution_outcome: not_sent` before transport I/O. Install the indicated extra
+in the same environment and restart the host. Keep all extras your other
+operations still need. Browser startup retains its own dependency diagnostic.
+
 ## Install from PyPI
 
 With uv installed:
@@ -32,13 +65,14 @@ uv installs executables on `PATH` and isolates dependencies from other projects.
 With uv installed, on macOS or Linux:
 
 ```sh
-uv tool install --python 3.12 'agentqit[browser] @ git+https://github.com/akimovWare/AgentQit.git@main'
+uv tool install --python 3.12 'agentqit[full] @ git+https://github.com/akimovWare/AgentQit.git@main'
 qa browser install --headless-only
 qa workspace init --directory ./my-service-qa --name my-service
 ```
 
-For backend-only use, omit `[browser]` and browser provisioning. Use a commit SHA
-instead of `main` to pin a source revision.
+For HTTP-only use, omit `[full]` and browser provisioning. For all backend
+transports, select `[postgres,kafka,s3,protobuf]`. Use a commit SHA to pin a
+source revision.
 
 ## Install a built wheel
 
@@ -46,10 +80,11 @@ instead of `main` to pin a source revision.
 uv tool install --python 3.12 /absolute/path/to/agentqit-0.1.3-py3-none-any.whl
 ```
 
-For browser support:
+For all optional SDKs in a locally built source wheel, use the wheel
+filename produced by that checkout. The example uses its current version.
 
 ```sh
-uv tool install --python 3.12 'agentqit[browser] @ file:///absolute/path/to/agentqit-0.1.3-py3-none-any.whl'
+uv tool install --python 3.12 'agentqit[full] @ file:///absolute/path/to/agentqit-0.1.3-py3-none-any.whl'
 qa browser install --headless-only
 ```
 
@@ -72,6 +107,24 @@ Configure the MCP host to launch `agentqit-mcp` with
 [configured origins and policy](browser-runtime.md).
 
 ## Updates
+
+Before adopting the smaller default, inventory operation kinds and codec
+references, including the ones used by plugins. Close tasks and stop MCP.
+Install the new build in a clean environment with the required extras and
+the same reviewed plugin versions. To preserve the previous backend set
+while testing a local wheel, run the following in a disposable environment.
+
+```sh
+uv venv /tmp/agentqit-check --python 3.12
+uv pip install --python /tmp/agentqit-check/bin/python \
+  'agentqit[postgres,kafka,s3,protobuf] @ file:///absolute/path/to/agentqit-0.1.3-py3-none-any.whl'
+/tmp/agentqit-check/bin/qa workspace doctor OPERATION --workspace /absolute/path/to/workspace
+```
+
+Replace `OPERATION` with a representative ID for each transport. Reinstall
+the tool with `uv tool install --force` and the same source, plugin selection
+and complete list of extras when ready. To stay in the current release
+series, retain the original index constraint and use the ordinary update.
 
 ```sh
 uv tool upgrade agentqit

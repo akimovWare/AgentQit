@@ -65,7 +65,7 @@ def environment(monkeypatch, tmp_path):
     client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     plugin = ProductPlugin(product_id="fake", registry_path=registry)
     monkeypatch.setattr("qa_runtime.plugins.product_plugin_for", lambda _: plugin)
-    monkeypatch.setattr("qa_runtime.bootstrap.HttpxAdapter", lambda **kwargs: HttpxAdapter(client, **kwargs))
+    monkeypatch.setattr("qa_runtime.adapters.httpx.HttpxAdapter", lambda **kwargs: HttpxAdapter(client, **kwargs))
     monkeypatch.setenv("QA_CLI_PRODUCT", "fake")
     monkeypatch.setenv("QA_CLI_PROFILES_DIR", str(profiles))
     monkeypatch.setenv("QA_CLI_PROFILE", "qa")
@@ -258,7 +258,7 @@ def test_cli_prepares_input_once_and_records_both_views_before_dispatch(environm
             pending.append(RunStore(directory).records()[-1])
             return await super().execute(plan, params, context)
 
-    monkeypatch.setattr("qa_runtime.bootstrap.HttpOperationHandler", Handler)
+    monkeypatch.setattr("qa_runtime.handlers.http.HttpOperationHandler", Handler)
     args = ["invoke", "create", "--allow-mutation", "--run-dir", str(directory), "--input-json"]
     for extra in ({}, {"quantity": "3"}):
         assert invoke(*args, json.dumps({"note": "private-note", **extra}))[0] == 0

@@ -28,6 +28,10 @@
 - Split CLI registration, input handling, guides and command groups into
   focused modules. Check command paths, flags and help against an installed
   CLI baseline.
+- Prepare a smaller default installation for the next minor series. Source
+  builds load only selected transports. Choose `[postgres,kafka,s3,protobuf]`
+  for all previous backend SDKs or `[full]` to include Playwright. See
+  [upgrade guidance](docs/distribution.md). Browser binaries remain separate.
 
 ## 0.1.3 - 2026-11-24
 

@@ -151,7 +151,7 @@ async def test_mcp_session_records_requested_and_effective_input_once(workspace_
         def validate_input(self, plan, params):
             validations.append(dict(params))
 
-    monkeypatch.setattr("qa_runtime.bootstrap.HttpOperationHandler", Handler)
+    monkeypatch.setattr("qa_runtime.handlers.http.HttpOperationHandler", Handler)
 
     class Port:
         async def send(self, request, context):

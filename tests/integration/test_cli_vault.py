@@ -99,7 +99,7 @@ def configured(tmp_path, monkeypatch):
         return httpx.Response(200, json={"echo": request.headers["Authorization"]})
 
     monkeypatch.setattr(
-        "qa_runtime.bootstrap.HttpxAdapter",
+        "qa_runtime.adapters.httpx.HttpxAdapter",
         lambda **_: HttpxAdapter(httpx.AsyncClient(transport=httpx.MockTransport(respond))),
     )
     return profile, config, marker

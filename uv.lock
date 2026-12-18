@@ -1,5 +1,5 @@
 version = 1
-revision = 2
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -11,17 +11,12 @@ name = "agentqit"
 version = "0.1.3"
 source = { editable = "." }
 dependencies = [
-    { name = "aiokafka" },
     { name = "anyio" },
-    { name = "asyncpg" },
-    { name = "botocore" },
     { name = "defusedxml" },
     { name = "httpx" },
     { name = "mcp" },
-    { name = "protobuf" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
-    { name = "pyjks" },
     { name = "pyyaml" },
     { name = "rich" },
     { name = "typer" },
@@ -31,9 +26,31 @@ dependencies = [
 browser = [
     { name = "playwright" },
 ]
+full = [
+    { name = "aiokafka" },
+    { name = "asyncpg" },
+    { name = "botocore" },
+    { name = "playwright" },
+    { name = "protobuf" },
+    { name = "pyjks" },
+]
+kafka = [
+    { name = "aiokafka" },
+    { name = "pyjks" },
+]
+postgres = [
+    { name = "asyncpg" },
+]
+protobuf = [
+    { name = "protobuf" },
+]
+s3 = [
+    { name = "botocore" },
+]
 
 [package.dev-dependencies]
 dev = [
+    { name = "agentqit", extra = ["kafka", "postgres", "protobuf", "s3"] },
     { name = "packaging" },
     { name = "pre-commit" },
     { name = "pytest" },
@@ -45,26 +62,28 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aiokafka", specifier = ">=0.12,<1" },
+    { name = "agentqit", extras = ["browser", "kafka", "postgres", "protobuf", "s3"], marker = "extra == 'full'", editable = "." },
+    { name = "aiokafka", marker = "extra == 'kafka'", specifier = ">=0.12,<1" },
     { name = "anyio", specifier = ">=4.8,<5" },
-    { name = "asyncpg", specifier = ">=0.30,<1" },
-    { name = "botocore", specifier = ">=1.42,<2" },
+    { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.30,<1" },
+    { name = "botocore", marker = "extra == 's3'", specifier = ">=1.42,<2" },
     { name = "defusedxml", specifier = ">=0.7,<1" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "mcp", specifier = ">=2,<3" },
     { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.55,<2" },
-    { name = "protobuf", specifier = ">=5,<7" },
+    { name = "protobuf", marker = "extra == 'protobuf'", specifier = ">=5,<7" },
     { name = "pydantic", specifier = ">=2.10,<3" },
     { name = "pydantic-settings", specifier = ">=2.7,<3" },
-    { name = "pyjks", specifier = ">=20,<21" },
+    { name = "pyjks", marker = "extra == 'kafka'", specifier = ">=20,<21" },
     { name = "pyyaml", specifier = ">=6.0,<7" },
     { name = "rich", specifier = ">=13.9,<15" },
     { name = "typer", specifier = ">=0.15,<1" },
 ]
-provides-extras = ["browser"]
+provides-extras = ["browser", "postgres", "kafka", "s3", "protobuf", "full"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "agentqit", extras = ["kafka", "postgres", "protobuf", "s3"], editable = "." },
     { name = "packaging", specifier = ">=24,<27" },
     { name = "pre-commit", specifier = ">=4.6,<5" },
     { name = "pytest", specifier = ">=9.0.3,<10" },
