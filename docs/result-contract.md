@@ -17,6 +17,12 @@ Stable fields include `command`, `exit_code`, `run_id`, `environment`, `started_
 `warnings`. JSON rendering may omit null fields. Correlation includes a W3C trace
 ID and traceparent when execution generates them.
 
+Each workspace invocation gets one run ID and trace context before dispatch. The
+handler, outgoing HTTP `traceparent` header, returned envelope and completed task
+journal entry share that identity. The configured environment and correlation
+survive both a handler timeout and the overall workspace deadline. Rejection
+before dispatch can have no trace and carries no evidence of an external effect.
+
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Execution completed |
@@ -55,6 +61,12 @@ The workspace/MCP application also has an operator-controlled mutation capabilit
 A caller's `allow_mutation` argument cannot enable it. The workspace budget wraps
 authorization and execution; an uncertain write timeout remains `unknown` and
 requires state inspection. The separate read-only MCP tool rejects mutating IDs.
+
+If the workspace deadline expires after a possible write, `OPERATION_TIMEOUT`
+returns exit 4 and `status: timeout` with `execution_outcome: unknown`,
+`retryable: false` and `retry_advice: read_state_first`. Use the original run and
+trace IDs to investigate. External cancellation propagates to the caller and
+can leave a pending attempt without a completion.
 
 ## Transport facts
 

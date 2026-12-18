@@ -20,13 +20,21 @@ from qa_runtime.contracts import CommandResult, ExitCode, ResultStatus
 from qa_runtime.credential_config import EnvironmentCredentialConfig
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.handlers.browser import BrowserOperationHandler
+from qa_runtime.models import ExecutionContext
 from qa_runtime.ports.http import HttpPort
 from qa_runtime.security import SecretRedactor, redact_command_result
 from qa_runtime.sessions import BrowserFactory, SessionManager
 from qa_runtime.workspace import Workspace
 
 
-def failure_result(command: str, error: Exception, started_at: datetime, started: float) -> CommandResult:
+def failure_result(
+    command: str,
+    error: Exception,
+    started_at: datetime,
+    started: float,
+    *,
+    context: ExecutionContext | None = None,
+) -> CommandResult:
     failure = (
         error
         if isinstance(error, RuntimeFailure)
@@ -40,7 +48,9 @@ def failure_result(command: str, error: Exception, started_at: datetime, started
     return redact_command_result(
         CommandResult.failure(
             command=command,
-            run_id=f"run_{uuid.uuid4().hex}",
+            run_id=context.run_id if context else f"run_{uuid.uuid4().hex}",
+            environment=context.environment if context else "unknown",
+            correlation=context.correlation if context else None,
             started_at=started_at,
             finished_at=datetime.now(UTC),
             duration_ms=max(0, int((time.monotonic() - started) * 1000)),
@@ -200,7 +210,8 @@ class WorkspaceApplication:
         command = f"{'plan' if plan_only else 'checkpoint' if capture_only else 'invoke'} {operation_id}"
         runtime = None
         session = attempt = result = None
-        executing, mutating = False, False
+        context = None
+        mutating = False
         try:
             if self._closed:
                 raise RuntimeFailure(ExitCode.ENVIRONMENT_UNAVAILABLE, "APPLICATION_CLOSED", "Application is closed")
@@ -255,33 +266,34 @@ class WorkspaceApplication:
                         )
                     attempt = session.journal.begin(operation_id, runtime.public_input(operation_id, params))
                     session.operation_count += 1
-                executing = True
                 budget = self.workspace.manifest.limits.operation_timeout_seconds
                 if session is not None:
                     budget = min(budget, self.sessions.remaining_seconds(session))
+                context = runtime.new_context(session_id=session_id)
                 with anyio.fail_after(budget):
-                    result = await runtime.invoke(
+                    result = await runtime._invoke_with_context(
                         operation_id,
                         params,
+                        context=context,
                         allow_mutation=allow_mutation,
                         capture_only=capture_only,
-                        session_id=session_id,
                     )
         except TimeoutError:
+            executing = context is not None
             effect_possible = executing and mutating and allow_mutation and self.workspace.profile.environment == "qa"
             error = RuntimeFailure(
                 ExitCode.ENVIRONMENT_UNAVAILABLE,
                 "OPERATION_TIMEOUT",
                 "Operation exceeded its overall execution budget",
                 source="application",
+                operation=operation_id,
                 execution_outcome="unknown" if effect_possible else (None if executing else "not_sent"),
                 retry_advice="read_state_first" if effect_possible else ("safe" if not mutating else "do_not_retry"),
                 retryable=not mutating,
             )
-            result = failure_result(command, error, started_at, started)
-            result.status = ResultStatus.TIMEOUT
+            result = failure_result(command, error, started_at, started, context=context)
         except Exception as error:
-            result = failure_result(command, error, started_at, started)
+            result = failure_result(command, error, started_at, started, context=context)
         finally:
             if runtime is not None:
                 try:

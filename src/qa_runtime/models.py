@@ -6,6 +6,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from qa_runtime.contracts import Correlation
 from qa_runtime.credential_config import EnvironmentCredentialConfig, VaultCredentialConfig
 from qa_runtime.security import SENSITIVE_KEYS
 
@@ -510,6 +511,10 @@ class ExecutionContext(BaseModel):
     trace_id: str
     traceparent: str
     session_id: str | None = None
+
+    @property
+    def correlation(self) -> Correlation:
+        return Correlation(trace_id=self.trace_id, traceparent=self.traceparent)
 
 
 class HttpRequest(BaseModel):

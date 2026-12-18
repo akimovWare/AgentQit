@@ -12,7 +12,7 @@ from typing import Any
 import anyio
 
 from qa_runtime.compiler import CompiledCatalog
-from qa_runtime.contracts import CommandResult, Correlation, ErrorItem, ExitCode, ResultStatus
+from qa_runtime.contracts import CommandResult, ErrorItem, ExitCode, ResultStatus
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.models import ExecutionContext, OperationDefinition, ParameterDefinition
 from qa_runtime.ports.operation import InputRedactor, InputValidator, ObservationHandler
@@ -59,6 +59,17 @@ class QaRuntime:
         """Capture an observation boundary using the selected read-only handler capability."""
         return await self.invoke(operation_id, {}, capture_only=True, session_id=session_id)
 
+    def new_context(self, *, session_id: str | None = None) -> ExecutionContext:
+        """Allocate a single operation identity before entering a caller-owned deadline."""
+        trace_id = secrets.token_hex(16)
+        return ExecutionContext(
+            run_id=f"run_{uuid.uuid4().hex}",
+            environment=self._catalog.profile.environment,
+            trace_id=trace_id,
+            traceparent=f"00-{trace_id}-{secrets.token_hex(8)}-01",
+            session_id=session_id,
+        )
+
     async def invoke(
         self,
         operation_id: str,
@@ -68,20 +79,28 @@ class QaRuntime:
         capture_only: bool = False,
         session_id: str | None = None,
     ) -> CommandResult:
+        return await self._invoke_with_context(
+            operation_id,
+            params,
+            context=self.new_context(session_id=session_id),
+            allow_mutation=allow_mutation,
+            capture_only=capture_only,
+        )
+
+    async def _invoke_with_context(
+        self,
+        operation_id: str,
+        params: dict[str, Any],
+        *,
+        context: ExecutionContext,
+        allow_mutation: bool,
+        capture_only: bool,
+    ) -> CommandResult:
         started = time.monotonic_ns()
         started_at = datetime.now(UTC)
-        run_id = f"run_{uuid.uuid4().hex}"
-        trace_id = secrets.token_hex(16)
-        traceparent = f"00-{trace_id}-{secrets.token_hex(8)}-01"
-        correlation = Correlation(trace_id=trace_id, traceparent=traceparent)
+        run_id = context.run_id
+        correlation = context.correlation
         profile = self._catalog.profile
-        context = ExecutionContext(
-            run_id=run_id,
-            environment=profile.environment,
-            trace_id=trace_id,
-            traceparent=traceparent,
-            session_id=session_id,
-        )
         command = f"{'checkpoint' if capture_only else 'invoke'} {operation_id}"
         execution_started = False
         mutating = False
