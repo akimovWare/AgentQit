@@ -14,9 +14,9 @@ from threading import Event
 
 import pytest
 
-from qa_runtime.contracts import CommandResult
+from qa_runtime.contracts import CommandResult, Correlation, ErrorItem, ExitCode
 from qa_runtime.errors import RuntimeFailure
-from qa_runtime.evidence import EvidenceRecord, EvidenceScope, RunStore, content_digest
+from qa_runtime.evidence import MAX_EVIDENCE_BYTES, EvidenceRecord, EvidenceScope, RunStore, content_digest
 from qa_runtime.security import SecretRedactor
 
 
@@ -75,6 +75,85 @@ def test_checkpoint_results_are_supported(tmp_path: Path) -> None:
     attempt = store.begin("example.read", {"external-id": "known-before-mutation"})
     store.finish(attempt, _result(checkpoint=True))
     assert store.records()[0].result.command == "checkpoint example.read"
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+def test_encoded_completion_limit_includes_utf8_formatting_and_metadata(tmp_path, monkeypatch, delta):
+    store = RunStore(tmp_path)
+    store.initialize(_scope())
+    pending = store.begin("example.read", {"id": "example"})
+    result = _result(payload={"body": "🐈" * 500 + "\n"})
+    result.correlation = Correlation(trace_id="trace", traceparent="parent")
+    expected = pending.payload()
+    expected["result"] = result.model_dump(mode="json")
+    encoded = json.dumps(expected, ensure_ascii=False, sort_keys=True, indent=2).encode()
+    monkeypatch.setattr("qa_runtime.evidence.MAX_EVIDENCE_BYTES", len(encoded) - delta)
+
+    path = store.finish(pending, result)
+    saved = store.records()[0]
+    assert saved.input == pending.input
+    assert saved.result.run_id == result.run_id and saved.result.correlation == result.correlation
+    assert saved.result.status == result.status and saved.result.exit_code == result.exit_code
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if delta <= 0:
+        assert path.read_bytes() == encoded
+        assert saved.omitted is None and not result.warnings
+    else:
+        assert path.stat().st_size < len(encoded)
+        assert saved.omitted == "result" and saved.result.result is None
+        assert saved.result.warnings == result.warnings and "omitted" in result.warnings[-1]
+        assert result.result == {"body": "🐈" * 500 + "\n"}
+        with pytest.raises(RuntimeFailure, match="already completed"):
+            store.finish(pending, result)
+
+
+def test_large_input_and_error_keep_outcome_and_retry_advice(tmp_path, monkeypatch):
+    monkeypatch.setattr("qa_runtime.evidence.MAX_EVIDENCE_BYTES", 4096)
+    store = RunStore(tmp_path)
+    store.initialize(_scope())
+    attempt = store.begin("example.read", {"note": "x" * 3600})
+    result = CommandResult.failure(
+        command="invoke example.read",
+        run_id="run_example",
+        duration_ms=5,
+        exit_code=ExitCode.ENVIRONMENT_UNAVAILABLE,
+        status="timeout",
+        error=ErrorItem(
+            code="TIMEOUT",
+            message="x" * 4000,
+            details={"password": "private-canary"},
+            execution_outcome="unknown",
+            retry_advice="read_state_first",
+        ),
+    )
+    result.warnings.append("w" * 4000)
+    path = store.finish(attempt, result)
+    saved = store.records()[0]
+    assert saved.omitted == "input_and_result" and saved.input == {}
+    assert saved.result.status == "timeout" and saved.result.exit_code == result.exit_code
+    assert saved.result.error.code == "TIMEOUT" and saved.result.error.execution_outcome == "unknown"
+    assert saved.result.error.retry_advice == "read_state_first"
+    assert "private-canary" not in path.read_text()
+    assert result.error.details and len(result.warnings) == 2
+
+
+def test_existing_oversized_entry_is_reported_without_parsing_or_repair(tmp_path):
+    store = RunStore(tmp_path)
+    store.initialize(_scope())
+    first = store.begin("example.read", {})
+    bad = store.begin("example.read", {})
+    last = store.begin("example.read", {})
+    path = tmp_path / f"{bad.attempt_id}.json"
+    with path.open("wb") as stream:
+        stream.write(b"private-canary")
+        stream.truncate(MAX_EVIDENCE_BYTES + 1)
+    with pytest.raises(RuntimeFailure) as caught:
+        store.records()
+    assert caught.value.code == "EVIDENCE_TOO_LARGE"
+    oversized = []
+    assert store.records(oversized_attempts=oversized) == (first, last)
+    assert oversized == [bad.attempt_id]
+    assert path.stat().st_size == MAX_EVIDENCE_BYTES + 1
 
 
 def test_begin_returns_the_canonical_persisted_input(tmp_path: Path) -> None:
@@ -147,8 +226,7 @@ def test_manifest_is_published_only_after_the_complete_temporary_write(tmp_path:
 
     class PausedStore(RunStore):
         @staticmethod
-        def _create(directory, name, data):
-            encoded = json.dumps(data).encode()
+        def _create(directory, name, encoded):
             descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
             with os.fdopen(descriptor, "wb") as stream:
                 stream.write(encoded[:10])

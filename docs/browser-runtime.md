@@ -93,7 +93,9 @@ Playwright suites are unsupported.
 
 Browser and backend observations use the [common result envelope](result-contract.md).
 The journal summarizes evidence by default; request record detail selectively.
-Large records stay local rather than entering the model context without bounds.
+Large records that fit the journal can stay local. Check `omitted` for a compact
+completion and `oversized_attempts` for unreadable legacy files. See
+[journal limits and recovery](result-contract.md#journal-byte-limit-and-recovery).
 
 Artifact manifests contain opaque IDs, MIME type, byte size, SHA-256, session/run
 association, local filename, and privacy/sanitization metadata. Screenshots can

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Keep evidence journals readable after oversized results. Report omitted detail,
+  reject oversized pending input before dispatch, and identify older oversized
+  files separately from readable attempts.
+
 ## 0.1.3 - 2026-11-24
 
 - Add an opt-in profile setting for exact decimal values in HTTP JSON responses.
