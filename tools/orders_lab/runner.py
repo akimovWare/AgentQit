@@ -23,9 +23,19 @@ TITLE = "Sample order"
 
 
 @asynccontextmanager
-async def fixture(defect: bool):
+async def fixture(defect: bool, task: str = "ui"):
     demo = runpy.run_path(str(EXAMPLE / "demo.py"))
-    server = demo["create_server"](0, defect_ui=defect)
+
+    class Variant(demo["OrderState"]):
+        def change(self, action, delivery, title="", order_id=None):
+            with self._lock:
+                if defect and task == "replay" and action == "create":
+                    delivery = str(uuid4())
+                if defect and task == "target" and action == "cancel":
+                    order_id = next((key for key in self.orders if key != order_id), order_id)
+                return super().change(action, delivery, title, order_id)
+
+    server = demo["create_server"](0, defect_ui=defect and task == "ui", state=Variant())
     origin = f"http://127.0.0.1:{server.server_port}"
     worker = threading.Thread(target=server.serve_forever, args=(0.03,), daemon=True)
     worker.start()
