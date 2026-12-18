@@ -14,7 +14,7 @@ import anyio
 from qa_runtime.contracts import CommandResult, ExitCode, ResultStatus
 from qa_runtime.engine import QaRuntime
 from qa_runtime.errors import RuntimeFailure
-from qa_runtime.evidence import EvidenceScope, RunStore
+from qa_runtime.evidence import EvidenceScope, PendingDurabilityFailure, RunStore, journal_io
 from qa_runtime.models import ExecutionContext, OperationDefinition
 from qa_runtime.security import redact_command_result
 from qa_runtime.sessions import TaskSession
@@ -103,7 +103,7 @@ async def execute_operation(
     timeout_seconds: float | None = None,
     session: TaskSession | None = None,
     session_owned: bool = False,
-    check_session: Callable[[], None] | None = None,
+    check_session: Callable[[bool], None] | None = None,
     run: tuple[Path, EvidenceScope] | None = None,
     plan_environment: str = "local",
     plan_details: dict[str, Any] | None = None,
@@ -115,14 +115,39 @@ async def execute_operation(
     journal = session.journal if session is not None else None
     context = attempt = result = None
 
-    def record_input(requested: dict[str, Any], effective: dict[str, Any] | None) -> None:
-        nonlocal attempt
-        # Sessions count rejected calls too. Standalone journals track prepared attempts.
+    dispatch_ready = False
+
+    async def record_input(requested: dict[str, Any], effective: dict[str, Any] | None) -> None:
+        nonlocal attempt, dispatch_ready
+        # Sessions count rejected calls too. Reserve before the worker yields
+        # so concurrent calls cannot all pass the same operation limit.
         if effective is None and session is None:
             return
-        attempt = journal.begin(operation_id, effective or {}, requested_input=requested, started_at=started_at)
+        published = False
+
+        def begin():
+            nonlocal published
+            try:
+                record = journal.begin(operation_id, effective or {}, requested_input=requested, started_at=started_at)
+            except PendingDurabilityFailure:
+                published = True
+                raise
+            published = True
+            return record
+
         if session is not None:
             session.operation_count += 1
+        try:
+            attempt = await journal_io(begin)
+        finally:
+            if session is not None and not published:
+                session.operation_count -= 1
+        # A deadline or cancellation during a durable pending write must
+        # prevent dispatch, including handlers without their own checkpoint.
+        await anyio.lowlevel.checkpoint()
+        if check_session is not None:
+            check_session(True)
+        dispatch_ready = effective is not None
 
     try:
         if mode in {"plan", "doctor"}:
@@ -146,11 +171,13 @@ async def execute_operation(
             )
         else:
             if check_session is not None:
-                check_session()
+                check_session(False)
             if run is not None:
                 directory, scope = run
                 journal = RunStore(directory, redactor=runtime)
-                journal.initialize(scope)
+                await journal_io(journal.initialize, scope)
+                await anyio.lowlevel.checkpoint_if_cancelled()
+            dispatch_ready = journal is None
             context = runtime.new_context(session_id=session.id if session is not None else None)
             with anyio.fail_after(timeout_seconds):
                 result = await runtime._invoke_with_context(
@@ -162,7 +189,7 @@ async def execute_operation(
                     record_input=record_input if journal is not None else None,
                 )
     except TimeoutError:
-        error = _timeout(definition, context, allow_mutation)
+        error = _timeout(definition, context if dispatch_ready else None, allow_mutation)
         result = failure_result(command, error, started_at, started, context=context)
     except Exception as error:
         result = failure_result(command, error, started_at, started, context=context)
@@ -172,9 +199,9 @@ async def execute_operation(
             # dispatch has returned, record the outcome before awaiting cleanup.
             if result is not None and attempt is not None:
                 result = runtime.redact_result(result)
-                result.evidence.append(str(journal.directory / f"{attempt.attempt_id}.json"))
+                result.evidence.append(journal.reference(attempt.attempt_id))
                 try:
-                    journal.finish(attempt, result)
+                    await journal_io(journal.finish, attempt, result)
                 except Exception:
                     result.evidence.pop()
                     result.warnings.append(

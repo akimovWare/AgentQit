@@ -13,7 +13,7 @@ from qa_runtime.artifacts import ArtifactStore
 from qa_runtime.browser_models import BrowserCommand, BrowserSettings, SessionSettings
 from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
-from qa_runtime.evidence import EvidenceScope, RunStore, content_digest
+from qa_runtime.evidence import EvidenceScope, EvidenceStore, RunStore, content_digest, journal_io
 from qa_runtime.ports.browser import BrowserPort
 from qa_runtime.ports.credentials import CredentialSource
 from qa_runtime.security import SecretRedactor
@@ -27,7 +27,7 @@ class TaskSession:
     last_used: float
     directory: Path
     artifacts: ArtifactStore
-    journal: RunStore
+    journal: EvidenceStore
     redactor: SecretRedactor
     browser: BrowserPort | None = None
     status: str = "opening"
@@ -93,8 +93,14 @@ class SessionManager:
         )
         redactor = SecretRedactor()
         journal = RunStore(directory / "journal", redactor=redactor)
+        # Reserve the opening slot before yielding to the journal worker.
+        now = self._clock()
+        session = TaskSession(session_id, now, now, directory, artifacts, journal, redactor, active_calls=1)
+        self._sessions[session_id] = session
+        initialized = False
         try:
-            journal.initialize(
+            await journal_io(
+                journal.initialize,
                 EvidenceScope(
                     product=self.workspace.manifest.name,
                     profile="workspace",
@@ -102,15 +108,12 @@ class SessionManager:
                     registry_digest=content_digest(
                         [item.model_dump(mode="json", by_alias=True) for item in self.workspace.registry.operations()]
                     ),
-                )
+                ),
             )
-        except BaseException:
-            await artifacts.aclose()
-            raise
-        now = self._clock()
-        session = TaskSession(session_id, now, now, directory, artifacts, journal, redactor)
-        self._sessions[session_id] = session
-        try:
+            await anyio.lowlevel.checkpoint_if_cancelled()
+            if self._closing:
+                raise RuntimeFailure(ExitCode.BLOCKED, "SESSION_MANAGER_CLOSED", "Session manager is closing")
+            initialized = True
             if browser:
                 if self._factory is None:
                     from qa_runtime.adapters.playwright import PlaywrightBrowserAdapter
@@ -121,13 +124,21 @@ class SessionManager:
                 session.browser = factory(config, artifacts, redactor)
                 with anyio.fail_after(config.action_timeout_seconds):
                     await session.browser.start()
+            if self._closing:
+                raise RuntimeFailure(ExitCode.BLOCKED, "SESSION_MANAGER_CLOSED", "Session manager is closing")
             session.status = "active"
             return self.info(session_id)
         except BaseException:
             session.status = "failed"
-            with anyio.CancelScope(shield=True):
-                await self._cleanup(session)
             raise
+        finally:
+            self.release(session)
+            if session.status == "failed":
+                with anyio.CancelScope(shield=True):
+                    await self._cleanup(session)
+                    await artifacts.aclose()
+                    if not initialized:
+                        self._sessions.pop(session.id, None)
 
     def _lookup(self, session_id: str) -> TaskSession:
         session = self._sessions.get(session_id)
@@ -158,9 +169,9 @@ class SessionManager:
                 retry_advice="read_state_first",
             )
 
-    def check_operation(self, session: TaskSession) -> None:
+    def check_operation(self, session: TaskSession, reserved: bool = False) -> None:
         self._require_active(session)
-        if session.operation_count >= self.settings.max_operations:
+        if not reserved and session.operation_count >= self.settings.max_operations:
             raise RuntimeFailure(
                 ExitCode.BLOCKED,
                 "SESSION_OPERATION_LIMIT",
@@ -299,43 +310,7 @@ class SessionManager:
 
     def evidence(self, session_id: str, *, limit: int = 20, offset: int = 0, detail: bool = False) -> dict[str, Any]:
         session = self._lookup(session_id)
-        if not 1 <= limit <= 100 or offset < 0:
-            raise RuntimeFailure(ExitCode.INVALID_INPUT, "EVIDENCE_INPUT_INVALID", "Invalid evidence page bounds")
-        oversized: list[str] = []
-        records = session.journal.records(oversized_attempts=oversized)
-        attempts = []
-        for item in records[offset : offset + limit]:
-            payload = item.payload()
-            if not detail:
-                payload.pop("input", None)
-                payload.pop("requested_input", None)
-                payload["input_keys"] = list(item.input)
-                payload["result"] = (
-                    None
-                    if item.result is None
-                    else {
-                        "status": item.result.status,
-                        "exit_code": item.result.exit_code,
-                        "run_id": item.result.run_id,
-                        "error": None
-                        if item.result.error is None
-                        else {
-                            "code": item.result.error.code,
-                            "execution_outcome": item.result.error.execution_outcome,
-                            "retry_advice": item.result.error.retry_advice,
-                        },
-                    }
-                )
-            elif len(item.model_dump_json()) > 128 * 1024:
-                payload.pop("input", None)
-                payload.pop("requested_input", None)
-                payload["result"] = None
-                payload["record_not_inlined"] = True
-            attempts.append(payload)
-        page = {"session_id": session_id, "attempts": attempts, "total": len(records), "offset": offset, "limit": limit}
-        if oversized:
-            page["oversized_attempts"] = oversized
-        return page
+        return {"session_id": session_id, **session.journal.page(limit=limit, offset=offset, detail=detail)}
 
     async def aclose(self) -> None:
         if self._closing:

@@ -19,6 +19,9 @@
 - Reuse compiled plans, HTTP clients and database pools for compatible reads
   in one task session. Retire stale owners on configuration or identity changes
   and drain active leases before shutdown.
+- Index evidence summaries in memory and refresh changed records across
+  processes. Move journal work off the event loop and check cancellation
+  before dispatching a durably recorded operation.
 
 ## 0.1.3 - 2026-11-24
 

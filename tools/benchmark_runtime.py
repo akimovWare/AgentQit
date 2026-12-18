@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import math
+import os
 import platform
 import subprocess
 import threading
@@ -28,7 +29,7 @@ from qa_runtime.application import WorkspaceApplication
 from qa_runtime.compiler import CatalogCompiler
 from qa_runtime.contracts import CommandResult
 from qa_runtime.engine import QaRuntime
-from qa_runtime.evidence import EvidenceRecord, RunStore
+from qa_runtime.evidence import EvidenceRecord, RunStore, journal_io
 from qa_runtime.handlers.database import DatabaseOperationHandler
 from qa_runtime.handlers.http import HttpOperationHandler
 from qa_runtime.workspace import Workspace
@@ -282,7 +283,7 @@ def journal_fixture(size: int):
     return result
 
 
-def read_pages(app, session_id, limit, expected, durations, stage):
+async def read_pages(app, session_id, limit, expected, durations, stage):
     counts = Counter()
     read = RunStore._read_descriptor
 
@@ -294,19 +295,29 @@ def read_pages(app, session_id, limit, expected, durations, stage):
         counts["bytes_decoded"] += len(encoded)
         return json.loads(encoded)
 
+    class FileProbes:
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        def stat(self, *args, **kwargs):
+            counts["metadata_checks"] += 1
+            return os.stat(*args, **kwargs)
+
     attempts = []
+    detail = stage == "detail"
     with (
         patch.object(RunStore, "_read_descriptor", staticmethod(read_file)),
-        patch.object(evidence, "json", SimpleNamespace(loads=decode)),
+        patch.object(evidence, "os", FileProbes()),
+        patch.object(evidence, "json", SimpleNamespace(loads=decode, dumps=json.dumps)),
         timed(durations, stage),
     ):
         for offset in range(0, len(expected), limit):
-            page = app.sessions.evidence(session_id, limit=limit, offset=offset)
+            page = await journal_io(app.sessions.evidence, session_id, limit=limit, offset=offset, detail=detail)
             assert page["total"] == RECORDS and page["offset"] == offset
             counts["pages"] += 1
             attempts.extend(page["attempts"])
     assert [item["attempt_id"] for item in attempts] == expected
-    assert all(item["result"]["status"] == "success" and "result" not in item["result"] for item in attempts)
+    assert all(item["result"]["status"] == "success" and ("result" in item["result"]) is detail for item in attempts)
     counts["records"] = len(attempts)
     return dict(counts)
 
@@ -324,8 +335,9 @@ async def journal_sample(size):
         with timed(durations, "write"):
             for index in range(RECORDS):
                 started = result.started_at + timedelta(microseconds=index)
-                attempt = journal.begin("http.read", ITEM, requested_input=ITEM, started_at=started)
-                journal.finish(
+                attempt = await journal_io(journal.begin, "http.read", ITEM, requested_input=ITEM, started_at=started)
+                await journal_io(
+                    journal.finish,
                     attempt,
                     result.model_copy(
                         update={
@@ -338,13 +350,17 @@ async def journal_sample(size):
                 ids.append(attempt.attempt_id)
         files = {path.name: path.stat().st_size for path in Path(session["journal"]).iterdir()}
         assert all(files[f"{attempt_id}.json"] == size for attempt_id in ids)
-        summary = read_pages(app, session_id, 1, ids[:1], durations, "summary")
-        traversal = read_pages(app, session_id, PAGE_SIZE, ids, durations, "traversal")
+        initial = await read_pages(app, session_id, 1, ids[:1], durations, "initial_summary")
+        summary = await read_pages(app, session_id, 1, ids[:1], durations, "summary")
+        detail = await read_pages(app, session_id, 1, ids[:1], durations, "detail")
+        traversal = await read_pages(app, session_id, PAGE_SIZE, ids, durations, "traversal")
         success(await app.close_session(session_id))
     return {
         "record_bytes": size,
         "storage_bytes": sum(files.values()),
+        "initial_summary": initial,
         "summary": summary,
+        "detail": detail,
         "traversal": traversal,
     }, durations
 
@@ -364,7 +380,7 @@ async def benchmark(revision, warmups, samples, origin):
         return {**counts, "timing_ms": {stage: percentiles([times[stage] for _, times in rows]) for stage in stages}}
 
     return {
-        "schema_version": "qa.runtime-benchmark/v1",
+        "schema_version": "qa.runtime-benchmark/v2",
         "revision": revision,
         "python": platform.python_version(),
         "system": platform.system(),

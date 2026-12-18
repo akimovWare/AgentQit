@@ -110,6 +110,33 @@ its status or exit code. A completed journal entry can therefore predate a
 cleanup warning. External cancellation during dispatch can leave a pending
 attempt and does not authorize replay.
 
+The session reserves a slot before starting a pending write. If the write
+fails before publication, that slot is released. Once a file name is visible,
+the attempt counts even if its directory sync fails. Dispatch waits for both
+file and directory synchronization, then checks cancellation and session
+state again. A workspace deadline that expires during this wait reports
+`not_sent`. A completion warning can also mean the completed file is visible
+but its durability could not be confirmed. Inspect the attempt and the target
+state before taking further action.
+
+### Evidence pages
+
+`read_evidence` keeps the existing `attempts`, `total`, `offset`, `limit`,
+`session_id` and optional `oversized_attempts` fields. Records sort by start
+time and then by attempt ID. Limits range from 1 to 100. Offsets past the
+last record return an empty page. Each request reflects a fresh directory
+scan, so concurrent insertions can shift offsets between requests.
+
+The first page validates the manifest and records, then builds an in-memory
+summary index. Later pages still verify scope and check each file's identity,
+size and timestamps. New and changed files are decoded again. Ordinary
+summaries reuse cached metadata. A summary larger than 16 KiB is reconstructed
+only when selected. Detail pages read selected records and retain the existing
+`record_not_inlined` behavior. Temporary files are ignored. An interrupted
+refresh leaves the last complete index intact. Reopening rebuilds from the
+same v1 journal files without a migration. Corruption still raises an error.
+See the [measured I/O counts](runtime-benchmark.md#evidence-paging-comparison).
+
 ### Requested and effective input
 
 Use `qa run show --run-dir <directory> --full` or MCP `read_evidence` with

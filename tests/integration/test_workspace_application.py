@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import stat
 import sys
+from threading import Event
 
 import anyio
 import httpx
@@ -13,8 +16,9 @@ from qa_runtime.adapters.httpx import HttpxAdapter
 from qa_runtime.application import WorkspaceApplication
 from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
+from qa_runtime.evidence import RunStore
 from qa_runtime.handlers.http import HttpOperationHandler
-from qa_runtime.models import HttpResult
+from qa_runtime.models import HttpResult, ParameterDefinition
 from qa_runtime.onboarding import build_setup_plan
 from qa_runtime.workspace import Workspace
 
@@ -369,3 +373,187 @@ async def test_vault_workspace_plan_is_lazy_and_execution_uses_the_selected_envi
         assert "synthetic-vault-secret" not in observed.model_dump_json()
     finally:
         await app.aclose()
+
+
+@pytest.mark.parametrize("cancel", ["task", "worker_failure", "scope", "deadline"])
+async def test_stalled_pending_write_never_dispatches_after_cancellation(recorded_session, monkeypatch, cancel):
+    app, port, sid = recorded_session
+    store = app.sessions._lookup(sid).journal
+    entered, release = Event(), Event()
+    begin = store.begin
+
+    def delayed(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        if cancel == "worker_failure":
+            raise OSError("failed after cancellation")
+        return begin(*args, **kwargs)
+
+    monkeypatch.setattr(store, "begin", delayed)
+    app.sessions.settings.max_operations = 1
+    if cancel == "deadline":
+        app.workspace.manifest.limits.operation_timeout_seconds = 0.05
+    scope = anyio.CancelScope()
+
+    async def invoke():
+        with scope:
+            return await app.invoke("orders.create", {}, allow_mutation=True, session_id=sid)
+
+    task = asyncio.create_task(invoke())
+    try:
+        assert await anyio.to_thread.run_sync(entered.wait, 3)
+        assert not port.calls and not task.done()
+        denied = await app.invoke("orders.create", {}, allow_mutation=True, session_id=sid)
+        assert denied.error.code == "SESSION_OPERATION_LIMIT" and not port.calls
+        if cancel in {"task", "worker_failure"}:
+            task.cancel()
+        elif cancel == "scope":
+            scope.cancel()
+        else:
+            await anyio.sleep(0.08)
+        await anyio.sleep(0)
+        assert not task.done() and not port.calls
+    finally:
+        release.set()
+    if cancel in {"task", "worker_failure"}:
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    elif cancel == "scope":
+        assert await task is None
+    else:
+        result = await task
+        assert result.error.code == "OPERATION_TIMEOUT" and result.error.execution_outcome == "not_sent"
+    assert not port.calls
+    if cancel == "worker_failure":
+        assert store.records() == ()
+        assert app.sessions._lookup(sid).operation_count == 0
+    else:
+        assert app.sessions._lookup(sid).operation_count == 1
+        (record,) = store.records()
+        if cancel == "deadline":
+            assert record.result.error.execution_outcome == "not_sent"
+        else:
+            assert record.result is None
+    assert (await app.close_session(sid)).exit_code == 0
+
+
+async def test_pending_directory_sync_failure_blocks_transport(recorded_session, monkeypatch):
+    app, port, sid = recorded_session
+    original = os.fsync
+
+    def fail_directory(descriptor):
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            raise OSError("directory sync failed")
+        original(descriptor)
+
+    monkeypatch.setattr(os, "fsync", fail_directory)
+    result = await app.invoke("orders.create", {}, allow_mutation=True, session_id=sid)
+    assert result.error.execution_outcome == "not_sent" and not port.calls
+    session = app.sessions._lookup(sid)
+    assert len(session.journal.records()) == session.operation_count == 1
+
+
+async def test_other_session_progresses_while_pending_worker_is_stalled(recorded_session, monkeypatch):
+    app, port, sid = recorded_session
+    other = (await app.open_session()).result["session_id"]
+    store = app.sessions._lookup(sid).journal
+    begin = store.begin
+    entered, release = Event(), Event()
+
+    def delayed(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return begin(*args, **kwargs)
+
+    monkeypatch.setattr(store, "begin", delayed)
+    first = asyncio.create_task(app.invoke("orders.create", {}, allow_mutation=True, session_id=sid))
+    try:
+        assert await anyio.to_thread.run_sync(entered.wait, 3)
+        result = await app.invoke("orders.get", {"id": 3}, session_id=other)
+        assert result.exit_code == 0 and not first.done()
+        assert [context.session_id for _, context in port.calls] == [other]
+    finally:
+        release.set()
+    assert (await first).exit_code == 0
+    assert [context.session_id for _, context in port.calls] == [other, sid]
+
+
+async def test_nested_caller_input_cannot_change_while_pending_is_written(recorded_session, monkeypatch):
+    app, port, sid = recorded_session
+    app.workspace.registry.get("orders.create").parameters["order"] = ParameterDefinition(
+        type="object", location="body"
+    )
+    store = app.sessions._lookup(sid).journal
+    begin = store.begin
+    entered, release = Event(), Event()
+
+    def delayed(*args, **kwargs):
+        record = begin(*args, **kwargs)
+        entered.set()
+        assert release.wait(5)
+        return record
+
+    monkeypatch.setattr(store, "begin", delayed)
+    params = {"order": {"item": {"quantity": 1}}}
+    task = asyncio.create_task(app.invoke("orders.create", params, allow_mutation=True, session_id=sid))
+    try:
+        assert await anyio.to_thread.run_sync(entered.wait, 3)
+        params["order"]["item"]["quantity"] = 5
+        assert not port.calls
+    finally:
+        release.set()
+    assert (await task).exit_code == 0
+    assert port.calls[0][0].json_body == store.records()[0].input == {"order": {"item": {"quantity": 1}}}
+
+
+async def test_session_open_reserves_one_slot_and_releases_it_after_failed_initialization(tmp_path, monkeypatch):
+    app = WorkspaceApplication(workspace(tmp_path))
+    app.sessions.settings.max_total = 1
+    entered, release = Event(), Event()
+
+    def delayed(*args):
+        entered.set()
+        assert release.wait(5)
+        raise RunStore._io_failure()
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(RunStore, "initialize", delayed)
+            opening = asyncio.create_task(app.open_session())
+            try:
+                assert await anyio.to_thread.run_sync(entered.wait, 3)
+                assert not opening.done()
+                assert (await app.open_session()).error.code == "SESSION_LIMIT"
+            finally:
+                release.set()
+            assert (await opening).error.code == "EVIDENCE_UNAVAILABLE"
+        assert (await app.open_session()).exit_code == 0
+    finally:
+        await app.aclose()
+
+
+async def test_finish_worker_completes_before_cancelled_cleanup(recorded_session, monkeypatch):
+    app, port, sid = recorded_session
+    store = app.sessions._lookup(sid).journal
+    entered, release = Event(), Event()
+    finish = store.finish
+
+    def delayed(*args):
+        entered.set()
+        assert release.wait(5)
+        return finish(*args)
+
+    monkeypatch.setattr(store, "finish", delayed)
+    task = asyncio.create_task(app.invoke("orders.create", {}, allow_mutation=True, session_id=sid))
+    try:
+        assert await anyio.to_thread.run_sync(entered.wait, 3)
+        assert len(port.calls) == 1 and not port.closed
+        task.cancel()
+        await anyio.sleep(0)
+        assert not task.done() and not port.closed
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert store.records()[0].result.result["body"]["id"] == "order-example"
+    assert len(port.calls) == port.closed == 1

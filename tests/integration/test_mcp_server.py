@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from threading import get_ident
 
 import anyio
 import pytest
@@ -12,6 +13,7 @@ from mcp import Client, StdioServerParameters
 
 from qa_mcp.server import create_server
 from qa_runtime.application import WorkspaceApplication
+from qa_runtime.evidence import RunStore
 from qa_runtime.handlers.http import HttpOperationHandler
 from qa_runtime.models import HttpResult
 
@@ -250,6 +252,23 @@ async def test_mcp_advertises_only_configured_browser_capabilities(workspace_fil
         evidence = await client.call_tool("read_evidence", {"session_id": sid})
         assert not evidence.is_error
         assert not (await client.call_tool("close_session", {"session_id": sid})).is_error
+
+
+async def test_read_evidence_runs_outside_the_server_event_loop(workspace_files, monkeypatch):
+    original = RunStore.page
+    workers = []
+
+    def capture_thread(self, **kwargs):
+        workers.append(get_ident())
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(RunStore, "page", capture_thread)
+    async with Client(create_server(workspace_files)) as client:
+        session = await client.call_tool("open_session", {})
+        sid = session.structured_content["result"]["session_id"]
+        page = await client.call_tool("read_evidence", {"session_id": sid})
+        assert page.structured_content["result"]["attempts"] == []
+    assert len(workers) == 1 and workers[0] != get_ident()
 
 
 async def test_catalog_growth_does_not_grow_mcp_definitions(workspace_files):
