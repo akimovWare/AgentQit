@@ -94,8 +94,11 @@ trusted Python code. See [the plugin API](plugin-api.md).
 
 ## Discovery
 
-`OperationRegistry` provides shared matching, summaries and descriptions.
-Workspace search returns bounded metadata. Descriptions provide the chosen
+`OperationRegistry` runs shared discovery for the two CLIs, Python and MCP.
+`qa_runtime.discovery` applies filters and ranks IDs and purposes locally.
+Search returns bounded pages. The product CLI retains the full listing for
+unpaged requests without search options. See [ranking, filters and retrieval
+measurements](interface-comparison.md#discovery). Descriptions provide the chosen
 operation's parameters and bindings. Catalog entries do not
 become separate CLI commands or MCP tools. Search matches IDs and purposes.
 See [CLI/MCP behavior](interface-comparison.md).

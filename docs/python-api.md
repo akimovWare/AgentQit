@@ -60,13 +60,18 @@ transfers to the runtime, including on compilation failure.
 
 | Awaited call | Return and behavior |
 | --- | --- |
-| `client.search(query="", limit=20, offset=0)` | `OperationPage` with `operations`, `total`, `limit`, `offset`. Query length up to 256. |
+| `client.search(query="", limit=20, offset=0, kinds=None, services=None, admissions=None, mutating=None, mode="ranked")` | `OperationPage` with `operations`, `total`, `limit`, `offset`. Query length up to 256. |
 | `client.describe(operation_id)` | Detached `OperationDefinition` with typed `parameters`, bindings, mutation and contract metadata. Masked defaults are display values. |
 | `client.plan(operation_id, inputs=None)` | `CommandResult` with locally validated and redacted effective input. |
 | `session.observe(operation_id, inputs=None)` | `CommandResult` for a read. Mutating operations always return `READ_ONLY_TOOL`. |
 | `session.invoke(operation_id, inputs=None, allow_mutation=False)` | `CommandResult` for one admitted call. The facade never retries a write with an unknown outcome. |
 | `session.checkpoint(operation_id)` | `CommandResult` from a handler that supports checkpoint capture. |
 | `session.evidence(limit=20, offset=0, detail=False)` | `CommandResult` with an attempt page, total, bounds and session ID. Detail adds bounded redacted input and result data. |
+
+Search supports the same [ranking and filters](interface-comparison.md#filters-and-ranking)
+as the CLI and MCP. For example, `await client.search("list orders", kinds=["http"], mutating=False)`
+returns read-only HTTP candidates. Pass `mode="substring"` for the literal
+baseline. Invalid filter values raise `RuntimeFailure`.
 
 Both page methods accept a limit of 1–100 and a nonnegative offset. Pass inputs
 as a dictionary keyed by catalog parameter names. Use strings for

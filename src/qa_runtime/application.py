@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Unpack
 
 from qa_runtime.adapters.credential_helper import UnavailableCredentialSource
 from qa_runtime.adapters.environment import EnvironmentCredentialSource
@@ -18,6 +18,7 @@ from qa_runtime.adapters.vault import VaultCliCredentialSource
 from qa_runtime.bootstrap import build_runtime
 from qa_runtime.contracts import CommandResult, ExitCode, ResultStatus
 from qa_runtime.credential_config import EnvironmentCredentialConfig
+from qa_runtime.discovery import SearchFilters
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.execution import OperationMode, execute_operation, failure_result
 from qa_runtime.handlers.browser import BrowserOperationHandler
@@ -69,8 +70,10 @@ class WorkspaceApplication:
 
         self._plugin = replace(workspace.plugin, runtime_factory=components)
 
-    def list_operations(self, query: str = "", *, limit: int = 20, offset: int = 0) -> dict[str, Any]:
-        return self.workspace.registry.search_page(query, limit=limit, offset=offset)
+    def list_operations(
+        self, query: str = "", *, limit: int = 20, offset: int = 0, **filters: Unpack[SearchFilters]
+    ) -> dict[str, Any]:
+        return self.workspace.registry.search_page(query, limit=limit, offset=offset, **filters)
 
     def describe_operation(self, operation_id: str) -> dict[str, Any]:
         return SecretRedactor().redact(self.workspace.registry.describe(operation_id))

@@ -10,12 +10,13 @@ from typing import Annotated
 
 import typer
 
+from qa_cli.discovery import AdmissionOption, KindOption, MutationOption, ServiceOption
 from qa_cli.guides import invocation_hint, related_guides
 from qa_cli.results import failure_result, finish_command, internal_failure, local_success
 from qa_cli.selection import invocation_scope, selected_registries
 from qa_cli.settings import Settings
 from qa_runtime.authoring import registry_json_schema
-from qa_runtime.contracts import CommandResult, ExitCode
+from qa_runtime.contracts import CommandResult
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.profile import ProfileLoader
 from qa_runtime.registry import OperationRegistry
@@ -40,67 +41,50 @@ def list_registry(
         typer.Option("--registry", help="Registry YAML file or directory; repeatable."),
     ] = None,
     product: Annotated[str | None, typer.Option("--product", help="Installed product package name.")] = None,
-    mutating: Annotated[
-        bool | None,
-        typer.Option("--mutating/--read-only", help="Filter by mutation safety marker."),
+    mutating: MutationOption = None,
+    admission: AdmissionOption = None,
+    kind: KindOption = None,
+    search: Annotated[str | None, typer.Option("--search", help="Search operation IDs and purposes.")] = None,
+    service: ServiceOption = None,
+    limit: Annotated[
+        int | None, typer.Option("--limit", help="Page size from 1 to 100. Search defaults to 20.")
     ] = None,
-    admission: Annotated[
-        list[str] | None,
-        typer.Option("--admission", help="Filter by admission; repeatable."),
-    ] = None,
-    kind: Annotated[
-        list[str] | None,
-        typer.Option("--kind", help="Filter by operation handler kind; repeatable."),
-    ] = None,
-    search: Annotated[
-        str | None,
-        typer.Option("--search", help="Case-insensitive substring in operation id or purpose."),
-    ] = None,
-    service: Annotated[
-        list[str] | None,
-        typer.Option("--service", help="Filter HTTP operations by config.service; repeatable."),
-    ] = None,
+    offset: Annotated[int | None, typer.Option("--offset", help="Skip matching operations.")] = None,
+    mode: Annotated[str | None, typer.Option("--mode", help="Search mode, ranked or substring.")] = None,
     output: Annotated[str | None, typer.Option("--output", help="json or human.")] = None,
 ) -> None:
     settings = Settings()
-    selected_output = output or settings.output
     started = time.monotonic_ns()
-    started_at = datetime.now(UTC)
     try:
-        admissions = set(admission or [])
-        allowed_admissions = {"prototype", "diagnostic", "agent-read", "agent-mutate", "expert-only"}
-        invalid_admissions = sorted(admissions - allowed_admissions)
-        if invalid_admissions:
-            raise RuntimeFailure(
-                ExitCode.INVALID_INPUT,
-                "INVALID_ADMISSION_FILTER",
-                f"unknown admission values: {', '.join(invalid_admissions)}",
-                source="cli",
-            )
         loaded = OperationRegistry.load(selected_registries(settings, registry, product))
-        finished_at = datetime.now(UTC)
-        result = CommandResult.success(
-            command="registry list",
-            run_id=f"run_{uuid.uuid4().hex}",
-            environment="local",
-            started_at=started_at,
-            finished_at=finished_at,
-            duration_ms=max(0, (time.monotonic_ns() - started) // 1_000_000),
-            result={
+        if search is None and mode is None and limit is None and offset is None:
+            # Legacy scripts use a complete listing, including filter-only requests.
+            payload = {
                 "operations": loaded.summaries(
                     mutating=mutating,
-                    admissions=admissions,
-                    kinds={value.strip().lower() for value in kind or [] if value.strip()},
-                    search=search,
-                    services={value.strip() for value in service or [] if value.strip()},
+                    admissions=admission,
+                    kinds=kind,
+                    services=service,
                 )
-            },
-        )
+            }
+        else:
+            payload = loaded.search_page(
+                search or "",
+                limit=20 if limit is None else limit,
+                offset=0 if offset is None else offset,
+                mode="ranked" if mode is None else mode,
+                mutating=mutating,
+                admissions=admission,
+                kinds=kind,
+                services=service,
+                include_parameters=True,
+            )
+        result = local_success("registry list", started, payload)
     except RuntimeFailure as error:
         result = failure_result("registry list", started, error)
     except Exception as error:
         result = failure_result("registry list", started, internal_failure(error))
-    finish_command(result, selected_output)
+    finish_command(result, output or settings.output)
 
 
 @registry_app.command(help="Show the exact operation contract and a ready-to-fill invocation template.")

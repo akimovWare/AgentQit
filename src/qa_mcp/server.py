@@ -64,12 +64,32 @@ def create_server(
     def search_operations(
         ctx: Context[WorkspaceApplication],
         query: Annotated[str, Field(max_length=256)] = "",
-        limit: Annotated[int, Field(ge=1, le=100)] = 20,
-        offset: Annotated[int, Field(ge=0)] = 0,
+        limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 20,
+        offset: Annotated[int, Field(strict=True, ge=0)] = 0,
+        kinds: list[str] | None = None,
+        services: list[str] | None = None,
+        admissions: list[str] | None = None,
+        mutating: Annotated[bool, Field(strict=True)] | None = None,
+        mode: str = "ranked",
     ) -> CallToolResult:
-        """Search bounded catalog metadata. Describing/planning does not retrieve credentials or access the backend."""
+        """Local ranked or substring search. Combine filters, with alternatives inside a list.
+
+        Services select HTTP only. Admission never grants permission.
+        """
         app = ctx.request_context.lifespan_context
-        return read_result("registry list", lambda: app.list_operations(query, limit=limit, offset=offset))
+        return read_result(
+            "registry list",
+            lambda: app.list_operations(
+                query,
+                limit=limit,
+                offset=offset,
+                kinds=kinds,
+                services=services,
+                admissions=admissions,
+                mutating=mutating,
+                mode=mode,
+            ),
+        )
 
     @server.tool(annotations=_READ_LOCAL)
     def describe_operation(operation_id: OperationId, ctx: Context[WorkspaceApplication]) -> CallToolResult:
