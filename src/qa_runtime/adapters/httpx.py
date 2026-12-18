@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from decimal import Decimal, InvalidOperation
+from typing import Any
 
 import httpx
 
@@ -32,14 +33,35 @@ class HttpxAdapter:
         self._clients: dict[str | None, httpx.AsyncClient] = {}
 
     async def send(self, request: HttpRequest, context: ExecutionContext) -> HttpResult:
+        # Auth providers can use model_copy(update=...), which skips Pydantic validation.
+        try:
+            request.validate_body()
+        except ValueError as error:
+            raise RuntimeFailure(
+                ExitCode.INVALID_INPUT,
+                "HTTP_BODY_INVALID",
+                "HTTP request has conflicting body bindings or headers",
+                source="http",
+                execution_outcome="not_sent",
+            ) from error
         headers = dict(request.headers)
-        content = decimal_body(request.json_body)
-        if content is not None:
-            body_args = {"content": content}
-            if not any(key.lower() == "content-type" for key in headers):
-                headers["content-type"] = "application/json"
-        else:
-            body_args = {} if request.json_body is None else {"json": request.json_body}
+        body_args: dict[str, Any] = {}
+        if request.files is not None:
+            body_args["files"] = {
+                name: (part.filename, part.content, part.content_type) for name, part in request.files.items()
+            }
+        if request.data is not None:
+            body_args["data"] = request.data
+        if request.content is not None:
+            body_args["content"] = request.content
+        if request.json_body is not None:
+            content = decimal_body(request.json_body)
+            if content is None:
+                body_args["json"] = request.json_body
+            else:
+                body_args["content"] = content
+                if not any(key.lower() == "content-type" for key in headers):
+                    headers["content-type"] = "application/json"
         try:
             client = self._client or self._client_for(request.tls_ref)
             async with (

@@ -1,0 +1,4 @@
+environment: qa
+services:
+  documents:
+    baseUrl: https://documents.example.invalid

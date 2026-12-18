@@ -1,0 +1,24 @@
+apiVersion: qa.runtime/v1
+kind: OperationRegistry
+operations:
+  - id: documents.upload
+    purpose: Upload a document with a caption.
+    mutating: true
+    parameters:
+      document: {location: file, type: object, name: attachment, required: true}
+      preview: {location: file, type: object}
+      caption: {location: form, type: string, name: title}
+    config: {service: documents, method: POST, path: /documents, bodyKind: multipart}
+  - id: documents.replace
+    purpose: Replace the contents of a document.
+    mutating: true
+    parameters:
+      id: {location: path, type: string, required: true}
+      payload: {location: raw, type: object, required: true}
+    config: {service: documents, method: PUT, path: "/documents/{id}", bodyKind: raw}
+  - id: documents.search
+    purpose: Search document titles using form fields.
+    parameters:
+      query: {location: form, type: string, name: q, required: true}
+      archived: {location: form, type: boolean, default: false}
+    config: {service: documents, method: POST, path: /search, bodyKind: form}

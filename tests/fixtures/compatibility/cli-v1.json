@@ -30,6 +30,7 @@
       "-p",
       "--input-json",
       "--input-file",
+      "--upload",
       "--after-cursor",
       "--run-dir",
       "--profile",
@@ -46,6 +47,7 @@
       "-p",
       "--input-json",
       "--input-file",
+      "--upload",
       "--after-cursor",
       "--profile",
       "--profiles-dir",
@@ -223,6 +225,7 @@
       "--workspace",
       "--param",
       "--input-file",
+      "--upload",
       "--output",
       "--help"
     ],
@@ -237,6 +240,7 @@
       "--workspace",
       "--param",
       "--input-file",
+      "--upload",
       "--allow-mutation",
       "--output",
       "--help"
@@ -280,6 +284,7 @@
       "--param -p <str> Operation input as KEY=VALUE; repeatable.",
       "--input-json <str> Operation input as one JSON object.",
       "--input-file <path> JSON input file, or - for stdin.",
+      "--upload <str> HTTP file or raw input as KEY=PATH. Repeatable.",
       "--after-cursor <path> Checkpoint JSON file for a declared after-cursor input.",
       "--run-dir <path> Persist a pending attempt and its result.",
       "--profile <str> Profile name under the profiles directory.",
@@ -318,6 +323,7 @@
       "* --workspace <path> Workspace directory or agentqit.yaml file. [required]",
       "--param <str>",
       "--input-file <path>",
+      "--upload <str> HTTP file or raw input as KEY=PATH. Repeatable.",
       "--output <str> [default: json]",
       "--help Show this message and exit."
     ]

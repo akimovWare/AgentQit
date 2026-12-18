@@ -108,6 +108,15 @@ For an incompatible revision, add a new baseline and explicit migration guidance
 instead of replacing the old contract silently. Schemas cannot prove preservation
 of runtime semantics; behavioral tests remain necessary.
 
+## Opt-in HTTP body encodings
+
+The v1 catalog accepts [HTTP forms, files and raw bodies](workspaces.md#http-forms-files-and-raw-bodies)
+through `config.bodyKind`. Omitting it keeps the existing JSON behavior.
+The optional `--upload` argument applies to product and workspace `plan`
+and `invoke`. The result envelope and MCP tools are unchanged. Before
+rolling back, restore the earlier catalogs and remove the new flag from
+scripts. Older versions reject these declarations.
+
 ## Opt-in decimal request parameters
 
 The v1 catalog adds an optional [decimal input declaration](workspaces.md#exact-http-request-decimals)

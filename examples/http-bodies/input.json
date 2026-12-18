@@ -1,0 +1,9 @@
+{
+  "document": {
+    "filename": "sample.bin",
+    "contentType": "application/octet-stream",
+    "encoding": "base64",
+    "data": "AP9hYg=="
+  },
+  "caption": "Example document"
+}

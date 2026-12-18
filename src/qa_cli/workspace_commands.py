@@ -12,6 +12,7 @@ import yaml
 from qa_cli.inputs import command_input
 from qa_cli.parsing import StructuredTyperGroup
 from qa_cli.results import finish_command
+from qa_cli.uploads import UploadOption, add_uploads
 from qa_runtime.application import WorkspaceApplication, failure_result, local_result
 from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
@@ -127,6 +128,7 @@ def _run(
     input_file: Path | None,
     allow_mutation: bool,
     output: str,
+    uploads: list[str] | None = None,
 ) -> None:
     started_at, started = datetime.now(UTC), time.monotonic()
 
@@ -138,6 +140,8 @@ def _run(
                 result = await app.check(operation)
             else:
                 values = command_input(params or [], None, input_file)
+                if uploads:
+                    add_uploads(app.workspace.registry.get(operation), values, uploads)
                 if mode == "plan":
                     result = await app.plan(operation, values)
                 else:
@@ -159,10 +163,11 @@ def plan(
     workspace: WorkspaceOption,
     param: Annotated[list[str] | None, typer.Option("--param")] = None,
     input_file: Annotated[Path | None, typer.Option("--input-file")] = None,
+    upload: UploadOption = None,
     output: OutputOption = "json",
 ) -> None:
     """Compile and validate one exact input without I/O."""
-    _run("plan", operation, workspace, param, input_file, False, output)
+    _run("plan", operation, workspace, param, input_file, False, output, upload)
 
 
 @workspace_app.command("doctor")
@@ -177,8 +182,9 @@ def invoke(
     workspace: WorkspaceOption,
     param: Annotated[list[str] | None, typer.Option("--param")] = None,
     input_file: Annotated[Path | None, typer.Option("--input-file")] = None,
+    upload: UploadOption = None,
     allow_mutation: Annotated[bool, typer.Option("--allow-mutation")] = False,
     output: OutputOption = "json",
 ) -> None:
     """Execute one operation within an authorized task and target."""
-    _run("invoke", operation, workspace, param, input_file, allow_mutation, output)
+    _run("invoke", operation, workspace, param, input_file, allow_mutation, output, upload)

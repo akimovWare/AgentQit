@@ -1,0 +1,4 @@
+apiVersion: agentqit/v1
+name: http-bodies
+profile: profile.yaml
+registry: [operations.yaml]

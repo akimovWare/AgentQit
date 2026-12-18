@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from qa_runtime.contracts import ExitCode
 from qa_runtime.decimals import JsonDecimal
 from qa_runtime.errors import RuntimeFailure
+from qa_runtime.handlers.http_bodies import BodyKind, request_parts, validate_bindings
 from qa_runtime.lifecycle import CloseAttempt, close_resources
 from qa_runtime.models import ExecutionContext, HttpRequest, HttpServiceConfig, OperationDefinition, Profile
 from qa_runtime.ports.auth import AuthContext, AuthProvider
@@ -30,6 +31,9 @@ class HttpParameterLocation(StrEnum):
     QUERY = "query"
     HEADER = "header"
     BODY = "body"
+    FORM = "form"
+    FILE = "file"
+    RAW = "raw"
     CONTEXT = "context"
     CREDENTIAL_BODY = "credential-body"
 
@@ -42,6 +46,7 @@ class HttpOperationConfig(BaseModel):
     path: str
     timeout_seconds: float = Field(default=30, gt=0, le=300, alias="timeoutSeconds")
     max_response_bytes: int = Field(default=5 * 1024 * 1024, ge=1, le=100 * 1024 * 1024, alias="maxResponseBytes")
+    body_kind: BodyKind = Field(default="json", alias="bodyKind")
     body_root_parameter: str | None = Field(default=None, alias="bodyRootParameter")
     fixed_query: dict[str, Any] = Field(default_factory=dict, alias="fixedQuery")
     fixed_body: dict[str, Any] = Field(default_factory=dict, alias="fixedBody")
@@ -163,6 +168,15 @@ class HttpOperationHandler:
                 source="registry",
             )
 
+        validate_bindings(operation, config.body_kind)
+        if config.body_kind != "json" and (config.fixed_body or config.body_root_parameter is not None):
+            raise RuntimeFailure(
+                ExitCode.INVALID_INPUT,
+                "REGISTRY_INVALID",
+                f"HTTP operation '{operation.id}' requires bodyKind 'json' for fixedBody or bodyRootParameter",
+                source="registry",
+            )
+
         if config.body_root_parameter is not None:
             root_parameter = config.body_root_parameter
             root_location = locations.get(root_parameter)
@@ -229,6 +243,18 @@ class HttpOperationHandler:
                 source="registry",
             )
         return CompiledHttpOperation(operation, config, service, locations)
+
+    @staticmethod
+    def validate_input(plan: CompiledHttpOperation, params: dict[str, Any]) -> None:
+        if plan.config.body_kind != "json":
+            request_parts(plan.definition, params, {})
+
+    @staticmethod
+    def redact_input(plan: CompiledHttpOperation, params: dict[str, Any]) -> dict[str, Any]:
+        for name, location in plan.locations.items():
+            if location in {HttpParameterLocation.FILE, HttpParameterLocation.RAW} and name in params:
+                params[name] = "***"
+        return params
 
     async def execute(
         self,
@@ -350,16 +376,18 @@ class HttpOperationHandler:
         url = f"{plan.service.base_url.rstrip('/')}/{path.lstrip('/')}"
         headers["traceparent"] = traceparent
         root_parameter = plan.config.body_root_parameter
-        if root_parameter is not None:
-            json_body = body.get(plan.definition.parameters[root_parameter].wire_name or root_parameter)
+        if plan.config.body_kind != "json":
+            payload = request_parts(plan.definition, params, headers)
+        elif root_parameter is not None:
+            payload = {"json_body": body.get(plan.definition.parameters[root_parameter].wire_name or root_parameter)}
         else:
-            json_body = body or None
+            payload = {"json_body": body or None}
         return HttpRequest(
             method=plan.config.method,
             url=url,
             headers=headers,
             query=query,
-            json_body=json_body,
+            **payload,
             tls_ref=plan.service.tls_ref,
             timeout_seconds=plan.config.timeout_seconds,
             max_response_bytes=plan.config.max_response_bytes,

@@ -9,6 +9,9 @@
   and completed journal entries.
 - Record requested and effective inputs in CLI and session journals, validate
   each invocation once and apply handler masking to product CLI plans.
+- Support [form, multipart and raw HTTP bodies](docs/workspaces.md#http-forms-files-and-raw-bodies)
+  with bounded inline payloads and explicit local file uploads through
+  `--upload` on product and workspace CLI plans and invocations.
 - Support optional exact decimal strings in HTTP body parameters with declared
   precision, scale and JSON number or string encoding.
 - Add an offline benchmark for runtime setup, HTTP client and database pool

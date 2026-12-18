@@ -57,6 +57,13 @@ using `model_copy(update=...)`. Reconstructing it from `model_dump()` loses the
 numeric marker. A custom HTTP port must support that encoding explicitly and
 verify the resulting bytes before opting in.
 
+For [non-JSON HTTP requests](workspaces.md#http-forms-files-and-raw-bodies),
+preserve `HttpRequest.data` (form fields), `files` (wire names mapped to
+`HttpFile` parts) and `content` (raw bytes). A multipart request can carry
+both fields and files. JSON and raw bodies each exclude all other body
+fields. Custom ports must encode these inputs explicitly. Let the multipart
+encoder supply the boundary and matching header.
+
 When targeting the [smaller source installation](distribution.md#choose-dependencies-for-a-source-build),
 declare the extras your plugin needs alongside its exact tested runtime pin.
 For example, a plugin using Kafka with descriptor-set values can require
