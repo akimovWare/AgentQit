@@ -102,11 +102,13 @@ async def execute_operation(
     allow_mutation: bool = False,
     timeout_seconds: float | None = None,
     session: TaskSession | None = None,
+    session_owned: bool = False,
+    check_session: Callable[[], None] | None = None,
     run: tuple[Path, EvidenceScope] | None = None,
     plan_environment: str = "local",
     plan_details: dict[str, Any] | None = None,
 ) -> CommandResult:
-    """Own a compiled runtime through preparation, dispatch, evidence and closure."""
+    """Execute with a session lease or close the single-use runtime after evidence."""
     started_at, started = datetime.now(UTC), time.monotonic()
     operation_id = definition.id
     command = f"{mode} {operation_id}"
@@ -143,6 +145,8 @@ async def execute_operation(
                 result=payload,
             )
         else:
+            if check_session is not None:
+                check_session()
             if run is not None:
                 directory, scope = run
                 journal = RunStore(directory, redactor=runtime)
@@ -177,5 +181,6 @@ async def execute_operation(
                         "Evidence completion failed. Inspect the pending attempt and application state before retrying."
                     )
         finally:
-            await close_with_warning(runtime.aclose, result)
+            if not session_owned:
+                await close_with_warning(runtime.aclose, result)
     return runtime.redact_result(result)

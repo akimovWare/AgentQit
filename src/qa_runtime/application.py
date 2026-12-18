@@ -5,8 +5,10 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +21,10 @@ from qa_runtime.credential_config import EnvironmentCredentialConfig
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.execution import OperationMode, execute_operation, failure_result
 from qa_runtime.handlers.browser import BrowserOperationHandler
+from qa_runtime.ports.credentials import CredentialSource
 from qa_runtime.ports.http import HttpPort
 from qa_runtime.security import SecretRedactor, redact_command_result
+from qa_runtime.session_runtimes import can_reuse
 from qa_runtime.sessions import BrowserFactory, SessionManager
 from qa_runtime.workspace import Workspace
 
@@ -154,42 +158,60 @@ class WorkspaceApplication:
                     execution_outcome="not_sent",
                     retry_advice="do_not_retry",
                 )
+            check_session = None
             if session_id is not None:
                 session = self.sessions.acquire(session_id)
-                if session.operation_count >= self.sessions.settings.max_operations:
-                    raise RuntimeFailure(
-                        ExitCode.BLOCKED,
-                        "SESSION_OPERATION_LIMIT",
-                        "Task operation limit reached",
-                        execution_outcome="not_sent",
-                    )
-            runtime = await build_runtime(
-                self._plugin,
-                self.workspace.profile,
-                self.workspace.registry,
-                self._credentials(),
-                operation_ids=(operation_id,),
-                http_port=self._http_factory() if self._http_factory else None,
-                redactor=session.redactor if session is not None else None,
+                check_session = partial(self.sessions.check_operation, session)
+                check_session()
+            reusable = (
+                session is not None
+                and mode == "invoke"
+                and self._http_factory is None
+                and can_reuse(self.workspace, definition)
             )
-            budget = self.workspace.manifest.limits.operation_timeout_seconds
-            if session is not None:
-                budget = min(budget, self.sessions.remaining_seconds(session))
-            return await execute_operation(
-                runtime,
-                definition,
-                params,
-                mode=mode,
-                allow_mutation=allow_mutation,
-                session=session,
-                timeout_seconds=budget,
-                plan_environment=self.workspace.profile.environment,
+
+            async def build(credentials: CredentialSource):
+                registry = self.workspace.registry
+                return await build_runtime(
+                    self._plugin,
+                    self.workspace.profile,
+                    registry.snapshot(operation_id) if reusable else registry,
+                    credentials,
+                    operation_ids=(operation_id,),
+                    http_port=self._http_factory() if self._http_factory else None,
+                    redactor=session.redactor if session is not None else None,
+                )
+
+            ownership = (
+                session.runtimes.lease(self.workspace, definition, self._credentials, build, check_session)
+                if reusable
+                else nullcontext(await build(self._credentials()))
             )
+            async with ownership as runtime:
+                budget = self.workspace.manifest.limits.operation_timeout_seconds
+                if session is not None:
+                    budget = min(budget, self.sessions.remaining_seconds(session))
+                return await execute_operation(
+                    runtime,
+                    definition,
+                    params,
+                    mode=mode,
+                    allow_mutation=allow_mutation,
+                    session=session,
+                    session_owned=reusable,
+                    check_session=check_session,
+                    timeout_seconds=budget,
+                    plan_environment=self.workspace.profile.environment,
+                )
         except Exception as error:
+            if isinstance(error, RuntimeFailure) and error.code == "SESSION_EXPIRED":
+                await self.sessions.reap_expired()
             return failure_result(f"{mode} {operation_id}", error, started_at, started)
         finally:
             if session is not None:
                 self.sessions.release(session)
+                if session.status == "expired":
+                    await self.sessions.reap_expired()
 
     async def aclose(self) -> None:
         self._closed = True

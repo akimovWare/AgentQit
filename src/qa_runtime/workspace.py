@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -17,7 +17,14 @@ from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.models import Profile
 from qa_runtime.plugins import product_plugin_for
-from qa_runtime.ports.product import AuthSetup, ProductComponents, ProductPlugin, ProductSetup, ResourceBinding
+from qa_runtime.ports.product import (
+    AuthSetup,
+    ProductComponents,
+    ProductPlugin,
+    ProductRuntimeFactory,
+    ProductSetup,
+    ResourceBinding,
+)
 from qa_runtime.profile import ProfileLoader
 from qa_runtime.registry import OperationRegistry
 
@@ -62,6 +69,11 @@ class Workspace:
     profile: Profile
     registry: OperationRegistry
     plugin: ProductPlugin
+    _session_factory: ProductRuntimeFactory | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def supports_session_reuse(self) -> bool:
+        return self._session_factory is not None and self.plugin.runtime_factory is self._session_factory
 
     @classmethod
     def load(cls, path: Path, *, env: Mapping[str, str] | None = None) -> Workspace:
@@ -112,7 +124,9 @@ class Workspace:
                         "Workspace and installed product declare the same auth provider",
                         source="workspace",
                     )
-                selected.auth_providers[reference] = HeaderAuthProvider(config, credentials, redactor)
+                selected.auth_providers[reference] = HeaderAuthProvider(
+                    config.model_copy(deep=True), credentials, redactor
+                )
             return selected
 
         auth_setup = dict(installed.setup.auth) if installed and installed.setup else {}
@@ -136,4 +150,10 @@ class Workspace:
             guide_rules=installed.guide_rules if installed else (),
             setup=setup,
         )
-        return cls(path, manifest, profile, registry, plugin)
+        # A custom factory can add mutable handlers, auth or TLS resources.
+        safe_factory = (
+            components
+            if installed is None or (type(installed) is ProductPlugin and installed.runtime_factory is None)
+            else None
+        )
+        return cls(path, manifest, profile, registry, plugin, safe_factory)

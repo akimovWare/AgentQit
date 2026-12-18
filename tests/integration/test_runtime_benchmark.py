@@ -57,10 +57,12 @@ def test_offline_runtime_and_journal_report(tmp_path):
             reads = 1 if mode == "single" else 100
             assert counts["sessions"] == (100 if mode == "independent" else 1)
             assert counts["operations"] == counts["handler_calls"] == reads
-            assert counts["builds"] == counts["compilations"] == counts["runtime_closes"] == reads
+            owners = 1 if mode == "shared" else reads
+            assert counts["builds"] == counts["compilations"] == counts["runtime_closes"] == owners
             for event in ("creations", "acquisitions", "closes"):
-                assert counts[f"client_{event}"] == (reads if transport == "http" else 0)
-                assert counts[f"pool_{event}"] == (reads if transport == "db" else 0)
+                expected = reads if event == "acquisitions" else owners
+                assert counts[f"client_{event}"] == (expected if transport == "http" else 0)
+                assert counts[f"pool_{event}"] == (expected if transport == "db" else 0)
 
     assert [row["record_bytes"] for row in report["evidence"]] == [8192, 65536]
     for row in report["evidence"]:

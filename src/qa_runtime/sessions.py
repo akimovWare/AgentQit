@@ -17,6 +17,7 @@ from qa_runtime.evidence import EvidenceScope, RunStore, content_digest
 from qa_runtime.ports.browser import BrowserPort
 from qa_runtime.ports.credentials import CredentialSource
 from qa_runtime.security import SecretRedactor
+from qa_runtime.session_runtimes import SessionRuntimes
 
 
 @dataclass
@@ -32,6 +33,8 @@ class TaskSession:
     status: str = "opening"
     active_calls: int = 0
     operation_count: int = 0
+    runtimes: SessionRuntimes = field(default_factory=SessionRuntimes)
+    drained: Any = None
     browser_lock: Any = field(default_factory=anyio.Lock)
     cleanup_started: bool = False
     cleanup_done: Any = field(default_factory=anyio.Event)
@@ -54,6 +57,7 @@ class SessionManager:
         self._factory, self._clock = browser_factory, clock
         self._sessions: dict[str, TaskSession] = {}
         self._closing = False
+        self._closed = anyio.Event()
 
     def _root(self) -> Path:
         directory = self.workspace.path.parent
@@ -142,10 +146,9 @@ class SessionManager:
             session.active_calls == 0 and now - session.last_used >= self.settings.idle_seconds
         )
 
-    def acquire(self, session_id: str) -> TaskSession:
-        session = self._lookup(session_id)
-        if session.status != "active" or self._expired(session):
-            if session.status == "active":
+    def _require_active(self, session: TaskSession) -> None:
+        if self._closing or session.status != "active" or self._expired(session):
+            if not self._closing and session.status == "active":
                 session.status = "expired"
             raise RuntimeFailure(
                 ExitCode.BLOCKED,
@@ -154,6 +157,20 @@ class SessionManager:
                 execution_outcome="not_sent",
                 retry_advice="read_state_first",
             )
+
+    def check_operation(self, session: TaskSession) -> None:
+        self._require_active(session)
+        if session.operation_count >= self.settings.max_operations:
+            raise RuntimeFailure(
+                ExitCode.BLOCKED,
+                "SESSION_OPERATION_LIMIT",
+                "Task operation limit reached",
+                execution_outcome="not_sent",
+            )
+
+    def acquire(self, session_id: str) -> TaskSession:
+        session = self._lookup(session_id)
+        self._require_active(session)
         session.active_calls += 1
         session.last_used = self._clock()
         return session
@@ -161,6 +178,8 @@ class SessionManager:
     def release(self, session: TaskSession) -> None:
         session.active_calls -= 1
         session.last_used = self._clock()
+        if not session.active_calls and session.drained is not None:
+            session.drained.set()
 
     def remaining_seconds(self, session: TaskSession) -> float:
         return max(0.001, self.settings.lifetime_seconds - (self._clock() - session.created))
@@ -235,13 +254,25 @@ class SessionManager:
             await session.cleanup_done.wait()
             return
         session.cleanup_started = True
-        if session.browser is not None:
+        with anyio.CancelScope(shield=True):
             try:
-                with anyio.fail_after(10, shield=True):
-                    await session.browser.aclose()
-            except BaseException:
-                session.warnings.append("Browser cleanup or trace retention did not complete")
-        session.cleanup_done.set()
+                if session.active_calls:
+                    session.drained = anyio.Event()
+                    await session.drained.wait()
+                try:
+                    await session.runtimes.aclose()
+                except anyio.get_cancelled_exc_class():
+                    session.warnings.append("Session runtime cleanup was cancelled. Inspect open resources.")
+                finally:
+                    session.warnings.extend(session.runtimes.warnings)
+                    if session.browser is not None:
+                        try:
+                            with anyio.fail_after(10):
+                                await session.browser.aclose()
+                        except BaseException:
+                            session.warnings.append("Browser cleanup or trace retention did not complete")
+            finally:
+                session.cleanup_done.set()
 
     async def close(self, session_id: str) -> dict[str, Any]:
         session = self._lookup(session_id)
@@ -253,10 +284,9 @@ class SessionManager:
 
     async def reap_expired(self) -> None:
         for session in tuple(self._sessions.values()):
-            if session.active_calls == 0 and (
-                session.status == "expired" or (session.status == "active" and self._expired(session))
-            ):
+            if session.status == "active" and self._expired(session):
                 session.status = "expired"
+            if session.status == "expired" and not session.active_calls:
                 await self._cleanup(session)
 
     async def sweep(self) -> None:
@@ -308,14 +338,23 @@ class SessionManager:
         return page
 
     async def aclose(self) -> None:
+        if self._closing:
+            await self._closed.wait()
+            return
         self._closing = True
 
         async def close_one(session):
             if session.status in {"active", "opening"}:
                 session.status = "closed"
-            await self._cleanup(session)
-            await session.artifacts.aclose()
+            try:
+                await self._cleanup(session)
+            finally:
+                await session.artifacts.aclose()
 
-        async with anyio.create_task_group() as tasks:
-            for session in self._sessions.values():
-                tasks.start_soon(close_one, session)
+        with anyio.CancelScope(shield=True):
+            try:
+                async with anyio.create_task_group() as tasks:
+                    for session in self._sessions.values():
+                        tasks.start_soon(close_one, session)
+            finally:
+                self._closed.set()
