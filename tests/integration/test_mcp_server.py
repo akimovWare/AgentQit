@@ -135,7 +135,10 @@ async def test_host_and_caller_can_authorize_a_fake_qa_write(workspace_files):
         assert calls == ["POST"]
 
 
-async def test_mcp_session_records_requested_and_effective_input_once(workspace_files, monkeypatch):
+@pytest.mark.parametrize("backend", ["file", "sqlite"])
+async def test_mcp_session_records_requested_and_effective_input_once(workspace_files, monkeypatch, backend):
+    manifest = workspace_files / "agentqit.yaml"
+    manifest.write_text(json.dumps(json.loads(manifest.read_text()) | {"sessions": {"evidenceBackend": backend}}))
     profile = workspace_files / "profile.yaml"
     profile.write_text(json.dumps(json.loads(profile.read_text()) | {"defaults": {"warehouse": "7"}}))
     catalog = workspace_files / "operations.yaml"
@@ -174,6 +177,10 @@ async def test_mcp_session_records_requested_and_effective_input_once(workspace_
         assert rejected.is_error and rejected.structured_content["error"]["execution_outcome"] == "not_sent"
         detail = await client.call_tool("read_evidence", {"session_id": sid, "detail": True})
         *records, invalid = detail.structured_content["result"]["attempts"]
+        if backend == "sqlite":
+            for item in [*records, invalid]:
+                assert item["result"]["evidence"] == [item["attempt_id"]]
+            assert str(workspace_files) not in json.dumps(detail.structured_content)
         assert invalid["input"] == {} and invalid["requested_input"] == {"quantity": 0}
         assert invalid["result"]["error"]["execution_outcome"] == "not_sent"
         assert [record["requested_input"] for record in records] == [{}, {"quantity": "3"}]

@@ -122,6 +122,15 @@
     "SessionSettings": {
       "additionalProperties": false,
       "properties": {
+        "evidenceBackend": {
+          "default": "file",
+          "enum": [
+            "file",
+            "sqlite"
+          ],
+          "title": "Evidencebackend",
+          "type": "string"
+        },
         "idleSeconds": {
           "default": 300,
           "exclusiveMinimum": 0,

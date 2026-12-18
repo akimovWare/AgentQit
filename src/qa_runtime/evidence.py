@@ -26,6 +26,7 @@ from qa_runtime.lifecycle import drain
 from qa_runtime.security import Redactor, SecretRedactor, redact_command_result
 
 MAX_EVIDENCE_BYTES = 20_000_000
+SQLITE_NAME = "evidence.sqlite3"
 _OMISSION_WARNING = "Evidence exceeded the journal byte limit. Detail was omitted. Do not repeat the operation."
 
 
@@ -108,6 +109,8 @@ class EvidenceStore(Protocol):
     """Synchronous store boundary. Async applications offload its blocking operations."""
 
     def initialize(self, scope: EvidenceScope) -> RunManifest: ...
+    def manifest(self) -> RunManifest: ...
+    def records(self, *, oversized_attempts: list[str] | None = None) -> tuple[EvidenceRecord, ...]: ...
     def begin(
         self,
         operation_id: str,
@@ -170,7 +173,178 @@ def _compact(payload: dict[str, Any]) -> bytes:
     return encoded
 
 
-class RunStore:
+class JournalCodec:
+    """Shared canonical records, privacy limits and validation for local journals."""
+
+    def __init__(self, directory: Path, *, redactor: Redactor | None = None) -> None:
+        self.directory = directory.expanduser().absolute()
+        self.redactor = redactor if redactor is not None else SecretRedactor()
+        self._scope: EvidenceScope | None = None
+
+    def _pending(
+        self,
+        operation_id: str,
+        params: dict[str, Any],
+        requested_input: dict[str, Any] | None,
+        started_at: datetime | None,
+    ) -> EvidenceRecord:
+        record = EvidenceRecord(
+            operation_id=operation_id,
+            started_at=started_at or datetime.now(UTC),
+            input=self.redactor.redact(params),
+            requested_input=self.redactor.redact(requested_input) if requested_input is not None else None,
+        )
+        return self._record(record.payload(), record.attempt_id)
+
+    def _completion(
+        self, existing: EvidenceRecord, record: EvidenceRecord, result: CommandResult
+    ) -> tuple[EvidenceRecord, bytes]:
+        if existing.result is not None or existing != record:
+            raise self._conflict_failure()
+        if result.command not in {f"invoke {record.operation_id}", f"checkpoint {record.operation_id}"}:
+            raise self._conflict_failure()
+        # Redact serialized values, preserving protocol keys and retry enums
+        # even if a registered secret happens to match one of them.
+        public = CommandResult.model_validate(result.model_dump(mode="json", warnings="error"))
+        completed = existing.model_copy(
+            update={
+                "operation_id": self.redactor.redact(existing.operation_id),
+                "input": self.redactor.redact(existing.input),
+                "requested_input": self.redactor.redact(existing.requested_input)
+                if existing.requested_input is not None
+                else None,
+                "result": redact_command_result(public, self.redactor),
+            }
+        )
+        payload = completed.payload()
+        completed = self._record(payload, record.attempt_id)
+        encoded = _encode(payload)
+        if len(encoded) > MAX_EVIDENCE_BYTES:
+            encoded = _compact(payload)
+            completed = self._record(payload, record.attempt_id)
+        if len(encoded) > MAX_EVIDENCE_BYTES:
+            raise self._too_large_failure()
+        return completed, encoded
+
+    @staticmethod
+    def _encode_new(data: dict[str, Any]) -> bytes:
+        encoded = _encode(data)
+        # A completion repeats the ID in its command. Reserve half the budget
+        # for the run identity, trace, outcome and compact diagnostics.
+        if len(encoded) > MAX_EVIDENCE_BYTES or len(_encode(data.get("operation_id", ""))) > MAX_EVIDENCE_BYTES // 4:
+            raise RuntimeFailure(
+                ExitCode.INVALID_INPUT,
+                "EVIDENCE_INPUT_TOO_LARGE",
+                "Input or manifest exceeds the evidence journal byte limit",
+                source="evidence",
+                execution_outcome="not_sent",
+            )
+        return encoded
+
+    def _attempt_id(self, attempt_id: str) -> str:
+        if not isinstance(attempt_id, str) or not re.fullmatch(r"attempt_[0-9a-f]{32}", attempt_id):
+            raise self._invalid_failure()
+        return attempt_id
+
+    @staticmethod
+    def _check_page(limit: int, offset: int) -> None:
+        if not 1 <= limit <= 100 or offset < 0:
+            raise RuntimeFailure(ExitCode.INVALID_INPUT, "EVIDENCE_INPUT_INVALID", "Invalid evidence page bounds")
+
+    def _decode_manifest(self, payload: dict[str, Any]) -> RunManifest:
+        try:
+            if not RunManifest.model_fields.keys() <= payload.keys():
+                raise self._invalid_failure()
+            manifest = RunManifest.model_validate(payload)
+            if not re.fullmatch(r"case_[0-9a-f]{32}", manifest.case_id) or manifest.created_at.tzinfo is None:
+                raise self._invalid_failure()
+            if self._scope is not None:
+                self._check_scope(manifest, self._scope)
+            return manifest
+        except (ValueError, TypeError) as error:
+            raise self._invalid_failure() from error
+
+    def _record(self, payload: dict[str, Any], attempt_id: str) -> EvidenceRecord:
+        try:
+            required = EvidenceRecord.model_fields.keys() - {"omitted", "requested_input"}
+            if not isinstance(payload, dict) or not required <= payload.keys():
+                raise self._invalid_failure()
+            record = EvidenceRecord.model_validate(payload)
+            if self._attempt_id(record.attempt_id) != attempt_id or record.started_at.tzinfo is None:
+                raise self._invalid_failure()
+            if not record.operation_id.strip():
+                raise self._invalid_failure()
+            if record.omitted and (record.result is None or record.result.result is not None):
+                raise self._invalid_failure()
+            if record.result is not None and record.result.command not in {
+                f"invoke {record.operation_id}",
+                f"checkpoint {record.operation_id}",
+            }:
+                raise self._invalid_failure()
+            return record
+        except (ValueError, TypeError) as error:
+            raise self._invalid_failure() from error
+
+    @contextmanager
+    def _directory_descriptor(self) -> Iterator[int]:
+        try:
+            descriptor = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            raise self._invalid_failure() from error
+        try:
+            yield descriptor
+        finally:
+            with suppress(OSError):
+                os.close(descriptor)
+
+    @staticmethod
+    def _check_scope(manifest: RunManifest, scope: EvidenceScope) -> None:
+        if manifest.scope != scope:
+            raise RuntimeFailure(
+                ExitCode.INVALID_INPUT,
+                "EVIDENCE_SCOPE_MISMATCH",
+                "run directory belongs to another product, profile or registry revision; use a new directory",
+                source="evidence",
+            )
+
+    @staticmethod
+    def _too_large_failure() -> RuntimeFailure:
+        return RuntimeFailure(
+            ExitCode.INVALID_INPUT,
+            "EVIDENCE_TOO_LARGE",
+            "Evidence file exceeds the journal byte limit. Inspect state before considering a retry.",
+            source="evidence",
+        )
+
+    @staticmethod
+    def _conflict_failure() -> RuntimeFailure:
+        return RuntimeFailure(
+            ExitCode.INVALID_INPUT,
+            "EVIDENCE_ATTEMPT_CONFLICT",
+            "attempt is already completed or mismatched",
+            source="evidence",
+        )
+
+    @staticmethod
+    def _io_failure() -> RuntimeFailure:
+        return RuntimeFailure(
+            ExitCode.ENVIRONMENT_UNAVAILABLE,
+            "EVIDENCE_UNAVAILABLE",
+            "local evidence could not be written; check directory access and free space",
+            source="evidence",
+        )
+
+    @staticmethod
+    def _invalid_failure() -> RuntimeFailure:
+        return RuntimeFailure(
+            ExitCode.INVALID_INPUT,
+            "EVIDENCE_INVALID",
+            "local evidence is missing or malformed",
+            source="evidence",
+        )
+
+
+class RunStore(JournalCodec):
     """Private, local invocation journal; a pending attempt never means safe to retry.
 
     The manifest is immutable. Each invocation has its own atomically replaced file,
@@ -178,9 +352,7 @@ class RunStore:
     """
 
     def __init__(self, directory: Path, *, redactor: Redactor | None = None) -> None:
-        self.directory = directory.expanduser().absolute()
-        self.redactor = redactor if redactor is not None else SecretRedactor()
-        self._scope: EvidenceScope | None = None
+        super().__init__(directory, redactor=redactor)
         self._index: dict[str, _IndexedAttempt] = {}
         self._index_lock = Lock()
 
@@ -188,6 +360,15 @@ class RunStore:
         try:
             self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             with self._directory_descriptor() as directory:
+                # Concurrent file initializers may publish the same manifest. An
+                # SQLite initializer exclusively reserves this directory instead.
+                fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                try:
+                    os.stat(SQLITE_NAME, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise self._invalid_failure()
                 os.fchmod(directory, 0o700)
                 manifest = RunManifest(scope=scope)
                 try:
@@ -215,15 +396,9 @@ class RunStore:
         try:
             with self._directory_descriptor() as directory:
                 self._manifest(directory)
-                record = EvidenceRecord(
-                    operation_id=operation_id,
-                    started_at=started_at or datetime.now(UTC),
-                    input=self.redactor.redact(params),
-                    requested_input=self.redactor.redact(requested_input) if requested_input is not None else None,
-                )
+                record = self._pending(operation_id, params, requested_input, started_at)
                 name = self._record_path(record.attempt_id).name
                 payload = record.payload()
-                record = self._record(payload, name)
                 self._publish_new(directory, name, payload)
         except OSError as error:
             raise self._io_failure() from error
@@ -244,32 +419,10 @@ class RunStore:
                     opened = os.fstat(descriptor)
                     if (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
                         raise self._conflict_failure()
-                    existing = self._record(self._read_descriptor(descriptor), path.name)
-                    if existing.result is not None or existing != record:
-                        raise self._conflict_failure()
-                    if result.command not in {f"invoke {record.operation_id}", f"checkpoint {record.operation_id}"}:
-                        raise self._conflict_failure()
-                    # Redact serialized values, preserving protocol keys and retry enums
-                    # even if a registered secret happens to match one of them.
-                    public = CommandResult.model_validate(result.model_dump(mode="json", warnings="error"))
-                    completed = existing.model_copy(
-                        update={
-                            "operation_id": self.redactor.redact(existing.operation_id),
-                            "input": self.redactor.redact(existing.input),
-                            "requested_input": self.redactor.redact(existing.requested_input)
-                            if existing.requested_input is not None
-                            else None,
-                            "result": redact_command_result(public, self.redactor),
-                        }
-                    )
-                    payload = completed.payload()
-                    self._record(payload, path.name)
-                    encoded = _encode(payload)
-                    if len(encoded) > MAX_EVIDENCE_BYTES:
-                        encoded = _compact(payload)
-                        self._record(payload, path.name)
+                    existing = self._record(self._read_descriptor(descriptor), record.attempt_id)
+                    completed, encoded = self._completion(existing, record, result)
                     self._replace(directory, path.name, encoded)
-                    if payload.get("omitted"):
+                    if completed.omitted:
                         result.warnings.append(_OMISSION_WARNING)
         except OSError as error:
             raise self._io_failure() from error
@@ -284,7 +437,7 @@ class RunStore:
         name = self._record_path(attempt_id).name
         with self._directory_descriptor() as directory:
             self._manifest(directory)
-            return self._record(self._read(directory, name), name)
+            return self._record(self._read(directory, name), name.removesuffix(".json"))
 
     def _index_entry(self, directory: int, name: str) -> _IndexedAttempt:
         info = os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -299,7 +452,7 @@ class RunStore:
         # Associate the summary with the descriptor we actually decoded.
         with self._file_descriptor(directory, name) as descriptor:
             signature = _signature(os.fstat(descriptor))
-            item = self._record(self._read_descriptor(descriptor), name)
+            item = self._record(self._read_descriptor(descriptor), name.removesuffix(".json"))
         summary = item.summary()
         # Large metadata stays on disk. Recreate it only for selected entries.
         if len(_encode(summary)) > 16 * 1024:
@@ -307,8 +460,7 @@ class RunStore:
         return _IndexedAttempt(signature, item.started_at, item.attempt_id, summary)
 
     def page(self, *, limit: int = 20, offset: int = 0, detail: bool = False) -> dict[str, Any]:
-        if not 1 <= limit <= 100 or offset < 0:
-            raise RuntimeFailure(ExitCode.INVALID_INPUT, "EVIDENCE_INPUT_INVALID", "Invalid evidence page bounds")
+        self._check_page(limit, offset)
         try:
             with self._index_lock, self._directory_descriptor() as directory:
                 self._manifest(directory)
@@ -333,7 +485,7 @@ class RunStore:
                         attempts.append(deepcopy(entry.summary))
                     else:
                         name = self._record_path(entry.attempt_id).name
-                        item = self._record(self._read(directory, name), name)
+                        item = self._record(self._read(directory, name), name.removesuffix(".json"))
                         attempts.append(item.detail() if detail else item.summary())
                 page = {"attempts": attempts, "total": len(index), "offset": offset, "limit": limit}
                 if oversized:
@@ -352,7 +504,7 @@ class RunStore:
                     if not (name.startswith("attempt_") and name.endswith(".json")):
                         continue
                     try:
-                        records.append(self._record(self._read(directory, name), name))
+                        records.append(self._record(self._read(directory, name), name.removesuffix(".json")))
                     except RuntimeFailure as error:
                         if error.code != "EVIDENCE_TOO_LARGE" or oversized_attempts is None:
                             raise
@@ -365,56 +517,10 @@ class RunStore:
             raise self._invalid_failure() from error
 
     def _record_path(self, attempt_id: str) -> Path:
-        if not isinstance(attempt_id, str) or not re.fullmatch(r"attempt_[0-9a-f]{32}", attempt_id):
-            raise self._invalid_failure()
-        return self.directory / f"{attempt_id}.json"
+        return self.directory / f"{self._attempt_id(attempt_id)}.json"
 
     def _manifest(self, directory: int) -> RunManifest:
-        try:
-            payload = self._read(directory, "manifest.json")
-            if not RunManifest.model_fields.keys() <= payload.keys():
-                raise self._invalid_failure()
-            manifest = RunManifest.model_validate(payload)
-            if not re.fullmatch(r"case_[0-9a-f]{32}", manifest.case_id) or manifest.created_at.tzinfo is None:
-                raise self._invalid_failure()
-            if self._scope is not None:
-                self._check_scope(manifest, self._scope)
-            return manifest
-        except (ValueError, TypeError) as error:
-            raise self._invalid_failure() from error
-
-    def _record(self, payload: dict[str, Any], name: str) -> EvidenceRecord:
-        try:
-            required = EvidenceRecord.model_fields.keys() - {"omitted", "requested_input"}
-            if not isinstance(payload, dict) or not required <= payload.keys():
-                raise self._invalid_failure()
-            record = EvidenceRecord.model_validate(payload)
-            if self._record_path(record.attempt_id).name != name or record.started_at.tzinfo is None:
-                raise self._invalid_failure()
-            if not record.operation_id.strip():
-                raise self._invalid_failure()
-            if record.omitted and (record.result is None or record.result.result is not None):
-                raise self._invalid_failure()
-            if record.result is not None and record.result.command not in {
-                f"invoke {record.operation_id}",
-                f"checkpoint {record.operation_id}",
-            }:
-                raise self._invalid_failure()
-            return record
-        except (ValueError, TypeError) as error:
-            raise self._invalid_failure() from error
-
-    @contextmanager
-    def _directory_descriptor(self) -> Iterator[int]:
-        try:
-            descriptor = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        except OSError as error:
-            raise self._invalid_failure() from error
-        try:
-            yield descriptor
-        finally:
-            with suppress(OSError):
-                os.close(descriptor)
+        return self._decode_manifest(self._read(directory, "manifest.json"))
 
     @classmethod
     @contextmanager
@@ -433,17 +539,7 @@ class RunStore:
 
     @classmethod
     def _publish_new(cls, directory: int, name: str, data: dict[str, Any]) -> None:
-        encoded = _encode(data)
-        # A completion repeats the ID in its command. Reserve half the budget
-        # for the run identity, trace, outcome and compact diagnostics.
-        if len(encoded) > MAX_EVIDENCE_BYTES or len(_encode(data.get("operation_id", ""))) > MAX_EVIDENCE_BYTES // 4:
-            raise RuntimeFailure(
-                ExitCode.INVALID_INPUT,
-                "EVIDENCE_INPUT_TOO_LARGE",
-                "Input or manifest exceeds the evidence journal byte limit",
-                source="evidence",
-                execution_outcome="not_sent",
-            )
+        encoded = cls._encode_new(data)
         temporary = f".{uuid.uuid4().hex}.tmp"
         try:
             cls._create(directory, temporary, encoded)
@@ -505,49 +601,3 @@ class RunStore:
             return payload
         except (OSError, ValueError, TypeError, ValidationError) as error:
             raise cls._invalid_failure() from error
-
-    @staticmethod
-    def _check_scope(manifest: RunManifest, scope: EvidenceScope) -> None:
-        if manifest.scope != scope:
-            raise RuntimeFailure(
-                ExitCode.INVALID_INPUT,
-                "EVIDENCE_SCOPE_MISMATCH",
-                "run directory belongs to another product, profile or registry revision; use a new directory",
-                source="evidence",
-            )
-
-    @staticmethod
-    def _too_large_failure() -> RuntimeFailure:
-        return RuntimeFailure(
-            ExitCode.INVALID_INPUT,
-            "EVIDENCE_TOO_LARGE",
-            "Evidence file exceeds the journal byte limit. Inspect state before considering a retry.",
-            source="evidence",
-        )
-
-    @staticmethod
-    def _conflict_failure() -> RuntimeFailure:
-        return RuntimeFailure(
-            ExitCode.INVALID_INPUT,
-            "EVIDENCE_ATTEMPT_CONFLICT",
-            "attempt is already completed or mismatched",
-            source="evidence",
-        )
-
-    @staticmethod
-    def _io_failure() -> RuntimeFailure:
-        return RuntimeFailure(
-            ExitCode.ENVIRONMENT_UNAVAILABLE,
-            "EVIDENCE_UNAVAILABLE",
-            "local evidence could not be written; check directory access and free space",
-            source="evidence",
-        )
-
-    @staticmethod
-    def _invalid_failure() -> RuntimeFailure:
-        return RuntimeFailure(
-            ExitCode.INVALID_INPUT,
-            "EVIDENCE_INVALID",
-            "local evidence is missing or malformed",
-            source="evidence",
-        )

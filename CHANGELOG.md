@@ -32,6 +32,9 @@
   builds load only selected transports. Choose `[postgres,kafka,s3,protobuf]`
   for all previous backend SDKs or `[full]` to include Playwright. See
   [upgrade guidance](docs/distribution.md). Browser binaries remain separate.
+- Offer [SQLite evidence](docs/workspaces.md#session-evidence-storage) for new
+  sessions. Preserve default file storage, inspect either format with
+  `qa run show`, and compare both stores in the offline benchmark.
 
 ## 0.1.3 - 2026-11-24
 

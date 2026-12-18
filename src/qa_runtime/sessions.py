@@ -93,7 +93,13 @@ class SessionManager:
             max_total_bytes=self.settings.max_total_artifact_bytes,
         )
         redactor = SecretRedactor()
-        journal = RunStore(directory / "journal", redactor=redactor)
+        journal: EvidenceStore
+        if self.settings.evidence_backend == "sqlite":
+            from qa_runtime.adapters.sqlite_evidence import SQLiteStore
+
+            journal = SQLiteStore(directory / "journal", redactor=redactor)
+        else:
+            journal = RunStore(directory / "journal", redactor=redactor)
         # Reserve the opening slot before yielding to the journal worker.
         now = self._clock()
         session = TaskSession(

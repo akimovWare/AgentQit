@@ -7,7 +7,7 @@ for every comparison and keep reports out of version control.
 uv run python tools/benchmark_runtime.py --warmups 1 --samples 5 --output .agentqit/runtime-baseline.json
 ```
 
-The [v2 JSON report](schemas/runtime-benchmark-v2.json) identifies the runtime
+The [v3 JSON report](schemas/runtime-benchmark-v3.json) identifies the runtime
 source by the Git tree of `HEAD`. Use `--revision LABEL` for exported or modified
 sources. Compare runs on the same host with matching Python, fixture sizes,
 HTTP mode, warmups and sample counts. CI runs one full sample without warmups
@@ -47,17 +47,25 @@ excluding warmups. With five samples, p95 is the largest observation.
   `cleanup` measures runtime closure. These intervals overlap other totals.
 
 For each record size the harness writes 200 pending attempts and finishes
-all of them through the session's file journal. Each completed record,
-including its envelope, occupies exactly 8 KiB or 64 KiB. `storage_bytes`
-includes the manifest. `write` measures all begin/finish pairs, including
-worker handoffs. `initial_summary` requests the first item with an empty
-index. `summary` repeats it. `detail` reads the first complete record.
+them through the session's file journal, then repeats the workload with
+SQLite. It verifies that every encoded record, including its envelope,
+occupies exactly 8 KiB or 64 KiB. `storage_bytes` is the nearest-rank median
+of file sizes summed after the writes, including the manifest and persisted
+indexes. Minimum and maximum are reported separately since random keys can
+affect B-tree occupancy. Transient rollback journals, directory metadata and
+filesystem block rounding are excluded. `write` measures all begin/finish
+pairs, including worker handoffs. `initial_summary` requests the first item
+after writes. `summary` repeats it. `detail` reads the first complete record.
 `traversal` fetches ten pages of 20 summaries in order. File reads count
 descriptor reads, including repeated manifest reads. Decoded bytes count
 actual JSON input before parsing. `metadata_checks` counts separate named
 file stat calls during a page scan. These counters measure application work.
 Physical disk traffic depends on the filesystem and its caches.
 
+For SQLite, the harness counts connection opens and traced SELECT statements.
+`payloads_read` counts individual full-record queries. JSON decoding includes
+manifest and selected summary or payload bytes. The previous
+[v2 schema](schemas/runtime-benchmark-v2.json) covered the file store only.
 The [v1 schema](schemas/runtime-benchmark-v1.json) describes the earlier
 reports. Their single `summary` field measured a full scan, and `write`
 used synchronous calls.
@@ -149,3 +157,34 @@ totals were 0.729 ms and 0.378 ms respectively. The batch median was
 136 ms outside those calls, including worker scheduling. These independently
 computed medians need not sum to the batch median. Sync time on this host
 explains little of the additional write cost.
+
+## SQLite comparison
+
+The v3 report used `eebe2b18+issue-22-sqlite-opt-in-working-tree` on Linux,
+CPython 3.12.16 and SQLite 3.55.0. It predates a test-only change for CLI
+help wrapping. The same mock run measured both stores with one warmup and
+five samples of 200 records. Timings are p50 / p95 in ms. File sizes below
+are the medians in bytes. In this run the smallest and largest sizes matched
+the medians for each configuration.
+
+| Record and store | Stored bytes | Write | Initial summary | Warm summary | Detail | Ten pages |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 KiB file | 1,638,790 | 393.47 / 906.17 | 49.18 / 62.45 | 1.37 / 2.95 | 1.79 / 2.70 | 25.90 / 92.15 |
+| 8 KiB SQLite | 1,904,640 | 426.16 / 504.12 | 0.58 / 1.59 | 0.78 / 1.73 | 0.60 / 1.72 | 11.67 / 15.93 |
+| 64 KiB file | 13,107,590 | 529.64 / 920.47 | 58.32 / 77.42 | 1.55 / 2.77 | 2.01 / 4.65 | 15.44 / 27.60 |
+| 64 KiB SQLite | 13,373,440 | 677.82 / 705.91 | 0.82 / 0.93 | 0.80 / 1.20 | 1.11 / 1.18 | 10.39 / 22.23 |
+
+SQLite opened one connection per summary page, ran three SELECT statements
+and decoded 708 bytes for the first item. Ten pages used 30 SELECTs and
+decoded 67,500 bytes without fetching full payloads. One detail added a
+fourth SELECT for a single payload. File read counts matched the indexed
+results above. The first file summary decoded all 201 files. Ten warm file
+pages decoded only 3,900 bytes but performed 2,000 metadata checks.
+
+SQLite used about 16% more storage at 8 KiB and 2% more at 64 KiB. Its
+median writes took longer. It reduced first-page and traversal times here.
+These measurements used memory-backed `tmpfs`. Physical disk latency and
+contention on other hosts remain unmeasured, and the tail times show
+substantial variation. Keep files as the default for compatibility.
+Consider [SQLite](workspaces.md#session-evidence-storage) for frequent
+lookups after checking both workloads on the target filesystem.

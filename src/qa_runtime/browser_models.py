@@ -69,6 +69,7 @@ class BrowserSettings(BaseModel):
 class SessionSettings(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid", allow_inf_nan=False)
 
+    evidence_backend: Literal["file", "sqlite"] = Field(default="file", alias="evidenceBackend")
     max_active: int = Field(default=4, ge=1, le=16, strict=True, alias="maxActive")
     max_total: int = Field(default=128, ge=1, le=1024, strict=True, alias="maxTotal")
     max_operations: int = Field(default=200, ge=1, le=2000, strict=True, alias="maxOperations")

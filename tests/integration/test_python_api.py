@@ -77,7 +77,11 @@ async def test_typed_offline_discovery_is_detached_and_does_not_need_credentials
             pytest.fail("a closed owner was reused")
 
 
-async def test_session_owns_calls_and_reads_opaque_evidence_after_task_close(workspace):
+@pytest.mark.parametrize("backend", ["file", "sqlite"])
+async def test_session_owns_calls_and_reads_opaque_evidence_after_task_close(workspace, backend):
+    if backend == "sqlite":
+        with (workspace / "agentqit.yaml").open("a") as manifest:
+            manifest.write("\nsessions:\n  evidenceBackend: sqlite\n")
     port = Port()
     async with AgentQit(workspace, env=_ENV, http_factory=lambda: port) as client:
         async with client.session() as session:

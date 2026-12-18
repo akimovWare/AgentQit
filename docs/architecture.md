@@ -73,9 +73,14 @@ custom product factories retain single-use runtime ownership. See
 [session resource lifetime](workspaces.md#resource-lifetime-within-a-session).
 
 The `EvidenceStore` boundary covers initialization, pending and completed
-writes, lookup by attempt ID, references and pages. The file implementation
-remains `RunStore`. Async dispatch drains each journal worker before returning
-its lease. The MCP evidence tool reads and renders a page in a worker thread.
+writes, lookup by attempt ID, references, recovery and pages. The default
+`RunStore` and the [opt-in SQLite adapter](workspaces.md#session-evidence-storage)
+share record validation, redaction and compaction through `JournalCodec`.
+A SQLite connection belongs to one worker call. Writes start with
+`BEGIN IMMEDIATE`. Summary and detail commit together. A unique case and
+attempt key prevents duplicates. The ordered index uses UTC start time
+and attempt ID within the case. Async dispatch drains each journal worker
+before returning its lease. The MCP evidence tool reads and renders a page in a worker thread.
 The synchronous store API remains available to standalone inspection tools.
 
 The engine is transport-neutral. Handlers compile typed requests and execute them
