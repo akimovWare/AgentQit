@@ -51,8 +51,13 @@ class OrderState:
             return dict(self.orders[order_id])
 
 
-def create_server(port: int = 8765, *, defect_ui: bool = False, data_file: Path | None = None) -> ThreadingHTTPServer:
-    state = OrderState(data_file)
+def create_server(
+    port: int = 8765, *, defect_ui: bool = False, data_file: Path | None = None, state: OrderState | None = None
+) -> ThreadingHTTPServer:
+    if state is None:
+        state = OrderState(data_file)
+    elif data_file is not None:
+        raise ValueError("Choose an in-memory state or a persistence file")
     html = Path(__file__).with_name("ui.html").read_text().replace("__DEFECT_UI__", json.dumps(defect_ui)).encode()
 
     class Handler(BaseHTTPRequestHandler):
