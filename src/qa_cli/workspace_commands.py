@@ -14,6 +14,7 @@ from qa_cli.renderers import render
 from qa_runtime.application import WorkspaceApplication, failure_result, local_result
 from qa_runtime.contracts import CommandResult, ExitCode
 from qa_runtime.errors import RuntimeFailure
+from qa_runtime.execution import close_with_warning
 from qa_runtime.workspace import Workspace, WorkspaceManifest
 
 workspace_app = typer.Typer(help="Use local catalogs without installing a product package.", cls=StructuredTyperGroup)
@@ -136,15 +137,19 @@ def _run(
 
     async def execute():
         app = WorkspaceApplication(Workspace.load(workspace), mutations_allowed=allow_mutation)
+        result = None
         try:
             if mode == "doctor":
-                return await app.check(operation)
-            values = _command_input(params or [], None, input_file)
-            if mode == "plan":
-                return await app.plan(operation, values)
-            return await app.invoke(operation, values, allow_mutation=allow_mutation)
+                result = await app.check(operation)
+            else:
+                values = _command_input(params or [], None, input_file)
+                if mode == "plan":
+                    result = await app.plan(operation, values)
+                else:
+                    result = await app.invoke(operation, values, allow_mutation=allow_mutation)
         finally:
-            await app.aclose()
+            await close_with_warning(app.aclose, result)
+        return result
 
     try:
         result = anyio.run(execute)

@@ -78,11 +78,11 @@ class SecretRedactor:
                         value = dict(value)
                         value["data"] = base64.b64encode(masked).decode("ascii")
                         value["redacted"] = True
-            sensitive_named_value = self._sensitive_key(value.get("name", "")) and "value" in value
+            sensitive_named_value = self.sensitive_key(value.get("name", "")) and "value" in value
             return {
                 self.redact_text(key) if isinstance(key, str) else key: (
                     "***"
-                    if self._sensitive_key(key) or (sensitive_named_value and key == "value")
+                    if self.sensitive_key(key) or (sensitive_named_value and key == "value")
                     else self.redact(item)
                 )
                 for key, item in value.items()
@@ -118,7 +118,7 @@ class SecretRedactor:
         return value
 
     @staticmethod
-    def _sensitive_key(key: Any) -> bool:
+    def sensitive_key(key: Any) -> bool:
         normalized = "".join(character for character in str(key).lower() if character.isalnum())
         return normalized in SENSITIVE_KEYS or normalized.endswith("authtoken")
 

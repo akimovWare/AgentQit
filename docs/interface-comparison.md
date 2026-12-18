@@ -15,6 +15,33 @@ Search matches substrings in operation IDs and purposes. Parameters and source
 metadata are returned by `describe_operation`. Business values come from the
 user's task, canonical contracts, and authorized observations.
 
+Search trims surrounding whitespace and ignores case. The product CLI adds
+filters, parameter lists, invocation templates and guides. Its descriptions
+preserve typed fields with sensitive names and mask their defaults. Workspace
+descriptions apply recursive redaction to the complete response, which can
+hide a sensitive field's entire definition.
+
+## Operation lifecycle
+
+All interfaces share input preparation, dispatch, evidence completion and
+cleanup. Offline plans show the same normalized, masked input. Product plans
+also include the selected scope, transport config, contract and safety hints.
+
+| Capability | Product CLI | Workspace CLI | MCP |
+| --- | --- | --- | --- |
+| Discovery | Registry list and describe | Paged list and describe | Paged search and describe |
+| Offline checks | Plan and doctor | Plan and doctor | Plan |
+| Checkpoint | `qa checkpoint` | No standalone command | `checkpoint_operation` |
+| Journal | Optional `--run-dir` | One-shot, no journal | Optional task session |
+| Browser ownership | None | None | Explicit browser session |
+| Mutation opt-in | `--allow-mutation` | `--allow-mutation` | Host grant and caller opt-in |
+
+Writes also require the exact environment `qa`. The MCP read-only tool rejects
+mutations independently of host capability. Workspace calls honor the manifest
+deadline and remaining session lifetime. Product CLI calls use handler timeouts.
+See [result and evidence semantics](result-contract.md) for rejected attempts,
+unknown outcomes and cleanup warnings.
+
 ## Context use
 
 CLI help and command results enter the agent's context as requested. An MCP host

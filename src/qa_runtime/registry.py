@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from difflib import get_close_matches
 from pathlib import Path
+from typing import Any
 
 import yaml
 from pydantic import ValidationError
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.models import CodecDefinition, OperationDefinition, RegistryDocument
+from qa_runtime.security import SecretRedactor
 
 
 class OperationRegistry:
@@ -93,6 +95,46 @@ class OperationRegistry:
     def ids(self) -> list[str]:
         return sorted(self._operations)
 
+    def describe(self, operation_id: str) -> dict[str, Any]:
+        document = self.get(operation_id).model_dump(mode="json", by_alias=True)
+        redactor = SecretRedactor()
+
+        def mask_defaults(name: str, parameter: dict[str, Any], sensitive: bool = False) -> None:
+            # A field named "token" still needs its type, location and constraints.
+            sensitive = sensitive or redactor.sensitive_key(name)
+            if parameter["default"] is not None:
+                parameter["default"] = "***" if sensitive else redactor.redact(parameter["default"])
+            for child, schema in (parameter["properties"] or {}).items():
+                mask_defaults(child, schema, sensitive)
+            if parameter["items"] is not None:
+                mask_defaults(name, parameter["items"], sensitive)
+
+        parameters = document.pop("parameters")
+        for name, parameter in parameters.items():
+            mask_defaults(name, parameter)
+        return {**redactor.redact(document), "parameters": parameters}
+
+    @staticmethod
+    def _summary(operation: OperationDefinition) -> dict[str, object]:
+        return {
+            "id": operation.id,
+            "kind": operation.kind,
+            "purpose": operation.purpose,
+            "mutating": operation.mutating,
+            "admission": operation.admission,
+        }
+
+    def search_page(self, query: str = "", *, limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        if not 1 <= limit <= 100 or offset < 0 or len(query) > 256:
+            raise RuntimeFailure(ExitCode.INVALID_INPUT, "DISCOVERY_INPUT_INVALID", "Invalid search bounds")
+        matches = self._matching(search=query)
+        return {
+            "operations": [self._summary(item) for item in matches[offset : offset + limit]],
+            "total": len(matches),
+            "offset": offset,
+            "limit": limit,
+        }
+
     def summaries(
         self,
         *,
@@ -102,7 +144,37 @@ class OperationRegistry:
         search: str | None = None,
         services: set[str] | None = None,
     ) -> list[dict[str, object]]:
-        available_kinds = {operation.kind for operation in self.operations()}
+        matches = self._matching(
+            mutating=mutating,
+            admissions=admissions,
+            kinds=kinds,
+            search=search,
+            services=services,
+        )
+        return [
+            {
+                **self._summary(operation),
+                "requiredParameters": sorted(
+                    name for name, parameter in operation.parameters.items() if parameter.required
+                ),
+                "optionalParameters": sorted(
+                    name for name, parameter in operation.parameters.items() if not parameter.required
+                ),
+            }
+            for operation in matches
+        ]
+
+    def _matching(
+        self,
+        *,
+        mutating: bool | None = None,
+        admissions: set[str] | None = None,
+        kinds: set[str] | None = None,
+        search: str | None = None,
+        services: set[str] | None = None,
+    ) -> list[OperationDefinition]:
+        operations = self.operations()
+        available_kinds = {operation.kind for operation in operations}
         invalid_kinds = sorted((kinds or set()) - available_kinds)
         if invalid_kinds:
             raise RuntimeFailure(
@@ -114,20 +186,8 @@ class OperationRegistry:
             )
         query = (search or "").strip().casefold()
         return [
-            {
-                "id": operation.id,
-                "kind": operation.kind,
-                "purpose": operation.purpose,
-                "mutating": operation.mutating,
-                "admission": operation.admission,
-                "requiredParameters": sorted(
-                    name for name, parameter in operation.parameters.items() if parameter.required
-                ),
-                "optionalParameters": sorted(
-                    name for name, parameter in operation.parameters.items() if not parameter.required
-                ),
-            }
-            for operation in self.operations()
+            operation
+            for operation in operations
             if (mutating is None or operation.mutating is mutating)
             and (not admissions or operation.admission in admissions)
             and (not kinds or operation.kind in kinds)

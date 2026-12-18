@@ -4,7 +4,6 @@ import json
 import sys
 import time
 import uuid
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,6 +31,7 @@ from qa_runtime.credential_config import EnvironmentCredentialConfig, VaultCrede
 from qa_runtime.engine import QaRuntime
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.evidence import EvidenceScope, RunStore, content_digest
+from qa_runtime.execution import execute_operation
 from qa_runtime.models import OperationDefinition, ParameterDefinition, Profile
 from qa_runtime.onboarding import build_setup_plan, write_profile
 from qa_runtime.plugins import installed_product_ids, product_plugin_for, select_product
@@ -627,60 +627,14 @@ async def _execute(
         credential_helper,
         operation_ids=(operation,),
     )
-    runtime = assembled.runtime
-    store = None
-    attempt = None
-    started_at = datetime.now(UTC)
-
-    def record_input(requested: dict[str, Any], effective: dict[str, Any] | None) -> None:
-        nonlocal attempt
-        if effective is not None:
-            attempt = store.begin(operation, effective, requested_input=requested, started_at=started_at)
-
-    try:
-        if run_dir is not None:
-            store = RunStore(run_dir, redactor=runtime)
-            store.initialize(assembled.evidence_scope)
-        result = await runtime.invoke(
-            operation,
-            params,
-            allow_mutation=allow_mutation,
-            capture_only=capture_only,
-            record_input=record_input if store is not None else None,
-        )
-    except BaseException:
-        with suppress(Exception):
-            await _close_runtime(runtime)
-        raise
-    # Persist the confirmed outcome before cancellable cleanup.
-    result = runtime.redact_result(result)
-    if store is not None and attempt is not None:
-        evidence_path = store.directory / f"{attempt.attempt_id}.json"
-        result.evidence.append(str(evidence_path))
-        try:
-            store.finish(attempt, result)
-        except (RuntimeFailure, OSError):
-            result.evidence.remove(str(evidence_path))
-            result.warnings.append(
-                "Evidence completion failed; the pending attempt remains uncertain. Do not repeat a mutation blindly."
-            )
-    if not await _close_runtime(runtime):
-        result.warnings.append(
-            "Resource cleanup failed after the operation completed; the reported outcome is preserved."
-        )
-    return runtime.redact_result(result)
-
-
-_CLEANUP_TIMEOUT_SECONDS = 2.0
-
-
-async def _close_runtime(runtime: QaRuntime) -> bool:
-    try:
-        with anyio.move_on_after(_CLEANUP_TIMEOUT_SECONDS, shield=True) as scope:
-            await runtime.aclose()
-        return not scope.cancel_called
-    except Exception:
-        return False
+    return await execute_operation(
+        assembled.runtime,
+        assembled.registry.get(operation),
+        params,
+        mode="checkpoint" if capture_only else "invoke",
+        allow_mutation=allow_mutation,
+        run=(run_dir, assembled.evidence_scope) if run_dir is not None else None,
+    )
 
 
 def _evidence_scope(scope: InvocationScope) -> EvidenceScope:
@@ -1269,7 +1223,7 @@ def describe(
         loaded_profile = None
         if profile is not None:
             loaded_profile = ProfileLoader(scope.profiles_dir).load(scope.profile_name)
-        description = definition.model_dump(by_alias=True, mode="json")
+        description = loaded.describe(operation)
         description["invocation"] = _invocation_hint(definition, loaded_profile, scope=scope)
         description["guides"] = _related_guides(scope.product, operation)
         result = CommandResult.success(
@@ -1360,7 +1314,7 @@ async def _plan_operation(
     params: dict[str, Any],
     credential_helper: Path | None,
     validate_input: bool = True,
-) -> dict[str, Any]:
+) -> CommandResult:
     assembled = await _assemble_runtime(
         scope.profile_name,
         scope.profiles_dir,
@@ -1369,32 +1323,27 @@ async def _plan_operation(
         credential_helper,
         operation_ids=(operation,),
     )
-    runtime = assembled.runtime
-    try:
-        definition = assembled.registry.get(operation)
-        resolved = (
-            runtime.public_input(operation, runtime.validate_input(operation, params)) if validate_input else None
-        )
-        return runtime.redact(
-            {
-                "operation": operation,
-                "configuration_valid": True,
-                "network_checked": False,
-                "scope": assembled.evidence_scope.model_dump(mode="json"),
-                "input": resolved,
-                "config": definition.config,
-                "contractRef": definition.contract_ref.model_dump(mode="json", by_alias=True)
-                if definition.contract_ref is not None
-                else None,
-                "safety": {
-                    "mutating": definition.mutating,
-                    "requiredFlag": "--allow-mutation" if definition.mutating else None,
-                    "requiredEnvironment": "qa" if definition.mutating else None,
-                },
-            }
-        )
-    finally:
-        await runtime.aclose()
+    definition = assembled.registry.get(operation)
+    return await execute_operation(
+        assembled.runtime,
+        definition,
+        params,
+        mode="plan" if validate_input else "doctor",
+        plan_details={
+            "configuration_valid": True,
+            "scope": assembled.evidence_scope.model_dump(mode="json"),
+            "input": None,
+            "config": definition.config,
+            "contractRef": definition.contract_ref.model_dump(mode="json", by_alias=True)
+            if definition.contract_ref is not None
+            else None,
+            "safety": {
+                "mutating": definition.mutating,
+                "requiredFlag": "--allow-mutation" if definition.mutating else None,
+                "requiredEnvironment": "qa" if definition.mutating else None,
+            },
+        },
+    )
 
 
 @app.command(help="Validate exact input and show its scoped plan without credentials or network I/O.")
@@ -1416,8 +1365,7 @@ def plan(
     try:
         scope = _invocation_scope(settings, registry, product, profile, profiles_dir)
         params = _command_input(param or [], input_json, input_file, after_cursor)
-        payload = anyio.run(_plan_operation, operation, scope, params, settings.credential_helper)
-        result = _local_success(command, started, payload)
+        result = anyio.run(_plan_operation, operation, scope, params, settings.credential_helper)
     except RuntimeFailure as error:
         result = _failure_result(command, started, error)
     except Exception as error:
@@ -1468,8 +1416,7 @@ def doctor(
             )
             result.command = command
         else:
-            payload = anyio.run(_plan_operation, operation, scope, params, settings.credential_helper, False)
-            result = _local_success(command, started, payload)
+            result = anyio.run(_plan_operation, operation, scope, params, settings.credential_helper, False)
     except RuntimeFailure as error:
         result = _failure_result(command, started, error)
     except Exception as error:

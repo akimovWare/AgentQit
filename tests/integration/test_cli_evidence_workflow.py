@@ -371,7 +371,7 @@ def test_hanging_cleanup_is_bounded_and_cannot_erase_known_outcome(environment, 
         await anyio.sleep_forever()
 
     monkeypatch.setattr(QaRuntime, "aclose", hanging_cleanup)
-    monkeypatch.setattr("qa_cli.app._CLEANUP_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr("qa_runtime.execution._CLEANUP_TIMEOUT_SECONDS", 0.01)
     code, result = invoke("invoke", "read", "--run-dir", str(environment["run"]))
     assert code == 0 and result["warnings"]
     assert RunStore(environment["run"]).records()[0].result.exit_code == 0
