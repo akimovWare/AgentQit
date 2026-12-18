@@ -2,20 +2,19 @@
 
 AgentQit separates requirements and caller reasoning from deterministic execution.
 
-```text
-Requirements + canonical contracts
-                |
-          Human / agent
-                |
-        local MCP / qa CLI
-                |
-   WorkspaceApplication / SessionManager
-                |
-      CatalogCompiler -> QaRuntime
-                |           |
-        Product plugin  Operation handlers
-        catalog / setup     |
-        auth / guides   Ports -> adapters -> UI / backend
+```mermaid
+flowchart TD
+  CLI[Product CLI] --> Registry[OperationRegistry]
+  CLI --> Compiler[CatalogCompiler]
+  Agent[Workspace CLI and MCP] --> Workspace[WorkspaceApplication]
+  Workspace --> Registry
+  Workspace --> Compiler
+  Workspace --> Sessions[SessionManager]
+  Compiler --> Execution[Shared operation lifecycle]
+  Sessions --> Execution
+  Execution --> Runtime[QaRuntime]
+  Execution --> Evidence[Optional evidence journal]
+  Runtime --> Handlers[Operation handlers and ports]
 ```
 
 | Component | Owns |
@@ -35,6 +34,13 @@ synchronously without transport I/O or credential lookup. `QaRuntime` executes t
 compiled operation through asynchronous handlers and ports. `aclose()` releases
 owned resources.
 
+Product selection and workspace policy stay with their respective adapters.
+Both pass a compiled runtime to `qa_runtime.execution.execute_operation`.
+Offline plans validate and mask input without dispatch. An invocation checks
+admission and prepares input once. If a journal is attached, the runtime
+records a pending attempt before dispatch and persists the returned outcome
+before awaiting resource cleanup. Session ownership stays with the workspace.
+
 The engine is transport-neutral. Handlers compile typed requests and execute them
 through adapters. Core imports neither CLI nor application-specific product code.
 CLI discovers plugins through `qa_runtime.products`; a versioned `ProductPlugin`
@@ -46,8 +52,9 @@ trusted Python code. See [the plugin API](plugin-api.md).
 
 ## Discovery
 
-Operations are catalog entries. Search returns bounded metadata; descriptions
-provide the chosen operation's parameters and bindings. Catalog entries do not
+`OperationRegistry` provides shared matching, summaries and descriptions.
+Workspace search returns bounded metadata. Descriptions provide the chosen
+operation's parameters and bindings. Catalog entries do not
 become separate CLI commands or MCP tools. Search matches IDs and purposes.
 See [CLI/MCP behavior](interface-comparison.md).
 

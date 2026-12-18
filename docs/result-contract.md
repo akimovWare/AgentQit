@@ -99,6 +99,17 @@ to the engine. Backend/browser calls using that session share a durable journal;
 returned `evidence` contains retained record paths. Cancellation can leave a pending
 attempt whose outcome must be investigated.
 
+### Completion and cleanup
+
+When journaling is enabled, failure to save a pending attempt prevents
+dispatch. A known outcome is recorded before resource cleanup. If completion
+fails, the caller keeps the operation result and receives a warning without
+a completed evidence path. Inspect the journal and application state before
+retrying. Cleanup failures add a warning to the returned result without changing
+its status or exit code. A completed journal entry can therefore predate a
+cleanup warning. External cancellation during dispatch can leave a pending
+attempt and does not authorize replay.
+
 ### Requested and effective input
 
 Use `qa run show --run-dir <directory> --full` or MCP `read_evidence` with
