@@ -9,6 +9,7 @@ import anyio
 import typer
 import yaml
 
+from qa_cli.discovery import AdmissionOption, KindOption, MutationOption, ServiceOption
 from qa_cli.inputs import command_input
 from qa_cli.parsing import StructuredTyperGroup
 from qa_cli.results import finish_command
@@ -95,13 +96,28 @@ def list_operations(
     query: str = "",
     limit: Annotated[int, typer.Option(min=1, max=100)] = 20,
     offset: Annotated[int, typer.Option(min=0)] = 0,
+    kind: KindOption = None,
+    service: ServiceOption = None,
+    admission: AdmissionOption = None,
+    mutating: MutationOption = None,
+    mode: Annotated[str, typer.Option("--mode", help="Search mode, ranked or substring.")] = "ranked",
     output: OutputOption = "json",
 ) -> None:
     """Search bounded operation metadata without network or credentials."""
     started_at, started = datetime.now(UTC), time.monotonic()
     try:
         app = WorkspaceApplication(Workspace.load(workspace))
-        result = local_result("registry list", app.list_operations(query, limit=limit, offset=offset))
+        page = app.list_operations(
+            query,
+            limit=limit,
+            offset=offset,
+            kinds=kind,
+            services=service,
+            admissions=admission,
+            mutating=mutating,
+            mode=mode,
+        )
+        result = local_result("registry list", page)
     except Exception as error:
         result = failure_result("registry list", error, started_at, started)
     finish_command(result, output)

@@ -5,7 +5,7 @@
 - Local YAML workspaces and explicit credential/auth providers.
 - HTTP, PostgreSQL, Kafka, S3, and Kubernetes operations.
 - [Selective transport dependencies](distribution.md#choose-dependencies-for-a-source-build) in source builds.
-- Bounded discovery, typed input descriptions, and offline planning.
+- [Ranked catalog search and filters](interface-comparison.md#discovery), typed input descriptions and offline planning.
 - [Async Python embedding](python-api.md) with managed workspaces and task sessions.
 - Agent-controlled Playwright through task-owned MCP and Python sessions.
 - Context isolation, scoped references, [file and SQLite journals](workspaces.md#session-evidence-storage),
@@ -14,7 +14,7 @@
 
 ## Development priorities
 
-- Richer operation descriptions and terminology matching.
+- Richer operation descriptions and evaluation of terminology on independent catalogs.
 - Independent agent evaluations across CLI and MCP hosts.
 - A CLI browser-session interface.
 - Broader platform coverage.
