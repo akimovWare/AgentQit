@@ -36,6 +36,9 @@ class HttpxAdapter:
         # Auth providers can use model_copy(update=...), which skips Pydantic validation.
         try:
             request.validate_body()
+            # HTTPX merges client defaults before generating the multipart boundary.
+            if self._client is not None:
+                request.validate_body_headers(self._client.headers)
         except ValueError as error:
             raise RuntimeFailure(
                 ExitCode.INVALID_INPUT,

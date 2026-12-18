@@ -185,3 +185,25 @@ def test_cli_raw_file_limit_and_binary_content(requests, tmp_path, monkeypatch):
     (request,) = requests
     assert request.content == source.read_bytes()
     assert request.headers["content-type"] == "application/octet-stream"
+
+
+@pytest.mark.parametrize("workspace", [True, False])
+def test_cli_invokes_multipart_from_json_input_file(monkeypatch, requests, workspace):
+    plugin = ProductPlugin("sample", EXAMPLE / "operations.yaml")
+    monkeypatch.setattr("qa_runtime.plugins.product_plugin_for", lambda _: plugin)
+    monkeypatch.setenv("QA_CLI_PRODUCT", "sample")
+    monkeypatch.setenv("QA_CLI_PROFILES_DIR", str(EXAMPLE))
+    args = ["invoke", "documents.upload", "--input-file", str(EXAMPLE / "input.json"), "--allow-mutation"]
+    if workspace:
+        args = ["workspace", *args, "--workspace", str(EXAMPLE)]
+    else:
+        args.extend(["--profile", "profile"])
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    response = json.loads(result.stdout)["result"]
+    assert response["status_code"] == 201 and response["body"] == {"id": "example"}
+    (request,) = requests
+    assert parts(request) == {
+        "attachment": ("sample.bin", "application/octet-stream", b"\x00\xffab"),
+        "title": (None, "text/plain", b"Example document"),
+    }

@@ -105,7 +105,9 @@ For example, the following sends four bytes as the attachment.
 }
 ```
 
-- Declare `file` and `raw` parameters as objects without catalog defaults.
+- Declare `file` and `raw` parameters as objects without catalog defaults
+  or nested `properties`. The handler validates the payload directly to
+  preserve case-sensitive encoded data.
   Each object requires `encoding` (`utf8` or standard padded `base64`) and
   string `data`. Optional `contentType` accepts a media type such as `image/png`
   without parameters. Only a file requires and accepts `filename`, a simple

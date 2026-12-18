@@ -55,8 +55,8 @@ def validate_bindings(operation: OperationDefinition, kind: BodyKind) -> None:
         if location == "form":
             if param.value_type not in {"string", "boolean", "integer", "number"}:
                 raise invalid(f"requires a scalar type for form parameter '{name}'")
-        elif param.value_type != "object" or param.default is not None:
-            raise invalid(f"requires type object without a default for '{name}'")
+        elif param.value_type != "object" or param.default is not None or param.properties is not None:
+            raise invalid(f"requires type object without a default or nested properties for '{name}'")
 
     if kind == "multipart" and "file" not in required:
         raise invalid("requires at least one required file parameter for multipart")

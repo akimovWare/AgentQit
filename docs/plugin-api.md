@@ -62,7 +62,10 @@ preserve `HttpRequest.data` (form fields), `files` (wire names mapped to
 `HttpFile` parts) and `content` (raw bytes). A multipart request can carry
 both fields and files. JSON and raw bodies each exclude all other body
 fields. Custom ports must encode these inputs explicitly. Let the multipart
-encoder supply the boundary and matching header.
+encoder supply the boundary and matching header. Leave `Content-Type` unset
+on clients used for forms or multipart requests. Avoid client defaults for
+`Content-Length` and `Transfer-Encoding` for all three non-JSON encodings.
+The HTTPX adapter rejects these conflicts before sending a request.
 
 When targeting the [smaller source installation](distribution.md#choose-dependencies-for-a-source-build),
 declare the extras your plugin needs alongside its exact tested runtime pin.
