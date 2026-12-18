@@ -99,3 +99,22 @@ def test_registered_commands_and_rendered_help_match_the_installed_baseline():
         return result.stdout
 
     check_surface(app, read_help)
+
+
+def test_cli_help_accepts_typer_029_markers_but_rejects_changed_text():
+    root = Path(__file__).resolve().parents[2]
+    check_surface = runpy.run_path(str(root / "tools/smoke_installed.py"))["check_cli_surface"]
+    baseline = json.loads((root / "tests/fixtures/compatibility/cli-v1.json").read_text())
+
+    def help_text(args):
+        path = " ".join(["qa", *args[:-1]])
+        text = " ".join(baseline["help"][path])
+        return (
+            text.replace("--help ", "--help <bool> ").replace("<str>", "<list[str]>").replace("<path>", "<list[Path]>")
+        )
+
+    with pytest.raises(AssertionError, match="Unexpected help"):
+        check_surface(app, help_text)
+    assert check_surface(app, help_text, installed=True) == 36
+    with pytest.raises(AssertionError, match="Unexpected help"):
+        check_surface(app, lambda args: help_text(args) + " changed", installed=True)

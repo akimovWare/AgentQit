@@ -15,7 +15,7 @@ import anyio
 from mcp import Client, StdioServerParameters
 
 
-def check_cli_surface(app, read_help) -> int:
+def check_cli_surface(app, read_help, *, installed: bool = False) -> int:
     """Observe the command tree and representative --help text without terminal decoration."""
     from rich.text import Text
     from typer.main import get_command
@@ -37,7 +37,13 @@ def check_cli_surface(app, read_help) -> int:
         text = Text.from_ansi(read_help([*path.split()[1:], "--help"])).plain
         # Rich can wrap descriptions at different widths in CI and interactive shells.
         content = " ".join(line.strip(" │") for line in text.splitlines() if not line.lstrip().startswith(("╭", "╰")))
-        assert " ".join(content.split()) == " ".join(lines), f"Unexpected help for {path}"
+        # Typer 0.29 renders boolean flag markers and list element types
+        # differently from 0.27. Keep all other help tokens and option names exact.
+        tokens = content.split()
+        if installed:
+            aliases = {"<list[str]>": "<str>", "<list[Path]>": "<path>"}
+            tokens = [aliases.get(token, token) for token in tokens if token != "<bool>"]
+        assert " ".join(tokens) == " ".join(lines), f"Unexpected help for {path}"
     return len(commands)
 
 
@@ -54,7 +60,7 @@ def installed_cli_surface() -> int:
         assert not result.stderr, result.stderr
         return result.stdout
 
-    return check_cli_surface(app, read_help)
+    return check_cli_surface(app, read_help, installed=True)
 
 
 async def command(*args, subprocess_check: bool = False, expected_error: tuple[int, str] | None = None) -> dict:
