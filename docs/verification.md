@@ -30,6 +30,10 @@ for results on each commit. Windows is unsupported by the POSIX journal/artifact
 implementation. Model reasoning and independent LLM evaluations are outside the
 runtime test suite.
 
+The standard suite also runs the [runtime and evidence benchmark](runtime-benchmark.md)
+with synthetic transports. It checks the report schema, operation outcomes,
+resource lifetimes and journal I/O counts without machine-specific latency limits.
+
 ## Package checks
 
 ```sh

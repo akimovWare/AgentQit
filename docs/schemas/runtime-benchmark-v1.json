@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AgentQit offline runtime benchmark v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "revision", "python", "system", "http_mode", "warmups", "samples", "fixtures", "runtime", "evidence"
+  ],
+  "properties": {
+    "schema_version": {"const": "qa.runtime-benchmark/v1"},
+    "revision": {"type": "string", "minLength": 1},
+    "python": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "system": {"type": "string", "minLength": 1},
+    "http_mode": {"enum": ["mock", "loopback"]},
+    "warmups": {"type": "integer", "minimum": 0},
+    "samples": {"type": "integer", "minimum": 1},
+    "fixtures": {"const": {"reads": 100, "records": 200, "record_bytes": [8192, 65536], "page_size": 20}},
+    "runtime": {
+      "type": "array",
+      "minItems": 6,
+      "maxItems": 6,
+      "items": {"$ref": "#/$defs/runtime"}
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {"$ref": "#/$defs/evidence"}
+    }
+  },
+  "$defs": {
+    "percentiles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["p50", "p95"],
+      "properties": {
+        "p50": {"type": "number", "minimum": 0},
+        "p95": {"type": "number", "minimum": 0}
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transport", "mode", "counts", "timing_ms"],
+      "properties": {
+        "transport": {"enum": ["http", "db"]},
+        "mode": {"enum": ["single", "shared", "independent"]},
+        "counts": {
+          "type": "object",
+          "required": [
+            "sessions", "operations", "handler_calls", "builds", "compilations", "runtime_closes",
+            "client_creations", "client_acquisitions", "client_closes", "pool_creations", "pool_acquisitions", "pool_closes"
+          ],
+          "maxProperties": 12,
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        },
+        "timing_ms": {
+          "type": "object",
+          "required": ["setup", "compile", "handler", "cleanup", "end_to_end", "batch"],
+          "maxProperties": 6,
+          "additionalProperties": {"$ref": "#/$defs/percentiles"}
+        }
+      }
+    },
+    "read": {
+      "type": "object",
+      "required": ["files_read", "bytes_decoded", "pages", "records"],
+      "maxProperties": 4,
+      "additionalProperties": {"type": "integer", "minimum": 0}
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_bytes", "storage_bytes", "summary", "traversal", "timing_ms"],
+      "properties": {
+        "record_bytes": {"enum": [8192, 65536]},
+        "storage_bytes": {"type": "integer", "minimum": 1},
+        "summary": {"$ref": "#/$defs/read"},
+        "traversal": {"$ref": "#/$defs/read"},
+        "timing_ms": {
+          "type": "object",
+          "required": ["write", "summary", "traversal"],
+          "maxProperties": 3,
+          "additionalProperties": {"$ref": "#/$defs/percentiles"}
+        }
+      }
+    }
+  }
+}
