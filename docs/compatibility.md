@@ -69,6 +69,15 @@ For an incompatible revision, add a new baseline and explicit migration guidance
 instead of replacing the old contract silently. Schemas cannot prove preservation
 of runtime semantics; behavioral tests remain necessary.
 
+## Opt-in decimal request parameters
+
+The v1 catalog adds an optional [decimal input declaration](workspaces.md#exact-http-request-decimals)
+for HTTP JSON body numbers. Existing `number` parameters keep their previous
+normalization and serialized registry representation. `httpResponseDecimals`
+remains an independent response setting. The profile, workspace and result 1.0
+schemas are unchanged. Older releases reject the new catalog field. Restore a
+compatible catalog before rollback and verify any loss of precision is acceptable.
+
 ## Patch 0.1.3
 
 Existing profiles retain floating-point HTTP response decoding. Opt in by

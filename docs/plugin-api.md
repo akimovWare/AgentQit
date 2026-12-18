@@ -37,6 +37,13 @@ implicit access to new profile fields.
 for plans/journals without changing actual execution input. Browser fill masks plain
 text values in these representations; credentials use references and lazy resolution.
 
+For [exact HTTP inputs](workspaces.md#exact-http-request-decimals), the built-in
+HTTP adapter writes `wire: number` fields as unquoted decimal tokens. An auth
+provider that updates headers should retain the original `HttpRequest.json_body`
+using `model_copy(update=...)`. Reconstructing it from `model_dump()` loses the
+numeric marker. A custom HTTP port must support that encoding explicitly and
+verify the resulting bytes before opting in.
+
 Independent integration validation must install the built plugin with the runtime
 in the same environment. A source-path import is useful during development but
 does not prove that packaged catalogs, contracts, guides, and assets are complete.

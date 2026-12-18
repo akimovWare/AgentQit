@@ -1,0 +1,4 @@
+environment: qa
+services:
+  quotes:
+    baseUrl: https://quotes.example.invalid

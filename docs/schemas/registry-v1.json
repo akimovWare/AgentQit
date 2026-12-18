@@ -134,6 +134,63 @@
       "title": "ContractReference",
       "type": "object"
     },
+    "DecimalInput": {
+      "additionalProperties": false,
+      "description": "Keep exact digits as text in plans and journals. Only the HTTP wire type varies.",
+      "properties": {
+        "maximum": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maximum"
+        },
+        "minimum": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minimum"
+        },
+        "precision": {
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Precision",
+          "type": "integer"
+        },
+        "scale": {
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Scale",
+          "type": "integer"
+        },
+        "wire": {
+          "enum": [
+            "number",
+            "string"
+          ],
+          "title": "Wire",
+          "type": "string"
+        }
+      },
+      "required": [
+        "precision",
+        "scale",
+        "wire"
+      ],
+      "title": "DecimalInput",
+      "type": "object"
+    },
     "EffectiveContractOverride": {
       "additionalProperties": false,
       "properties": {
@@ -258,6 +315,17 @@
           "default": true,
           "title": "Additionalproperties",
           "type": "boolean"
+        },
+        "decimal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "default": {
           "default": null,

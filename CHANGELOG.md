@@ -9,6 +9,8 @@
   and completed journal entries.
 - Record requested and effective inputs in CLI and session journals, validate
   each invocation once and apply handler masking to product CLI plans.
+- Support optional exact decimal strings in HTTP body parameters with declared
+  precision, scale and JSON number or string encoding.
 
 ## 0.1.3 - 2026-11-24
 
