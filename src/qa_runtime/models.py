@@ -4,10 +4,11 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 from qa_runtime.contracts import Correlation
 from qa_runtime.credential_config import EnvironmentCredentialConfig, VaultCredentialConfig
+from qa_runtime.decimals import DecimalInput
 from qa_runtime.security import SENSITIVE_KEYS
 
 
@@ -108,6 +109,7 @@ class ParameterDefinition(BaseModel):
         alias="type",
     )
     format: Literal["uuid", "date", "date-time"] | None = None
+    decimal: DecimalInput | None = None
     min_length: int | None = Field(default=None, ge=0, alias="minLength")
     max_length: int | None = Field(default=None, ge=0, alias="maxLength")
     min_items: int | None = Field(default=None, ge=0, alias="minItems")
@@ -122,8 +124,25 @@ class ParameterDefinition(BaseModel):
     exclusive_maximum: bool = Field(default=False, alias="exclusiveMaximum")
     less_than: str | None = Field(default=None, alias="lessThan")
 
+    @model_serializer(mode="wrap")
+    def serialize_parameter(self, handler):
+        # Preserve serialized catalogs and journal scope digests for existing declarations.
+        data = handler(self)
+        if self.decimal is None:
+            data.pop("decimal", None)
+        return data
+
     @model_validator(mode="after")
     def validate_constraints(self) -> ParameterDefinition:
+        if self.decimal is not None:
+            if self.value_type != "number" or self.location != "body":
+                raise ValueError("decimal requires a number parameter in the HTTP body")
+            if self.minimum is not None or self.maximum is not None:
+                raise ValueError("use quoted decimal.minimum and decimal.maximum for exact bounds")
+            if self.default is not None:
+                self.decimal.normalize(self.default)
+        if (self.items and self.items.decimal) or any(child.decimal for child in (self.properties or {}).values()):
+            raise ValueError("decimal requires a top-level HTTP body parameter")
         if self.format is not None and self.value_type != "string":
             raise ValueError("format requires type 'string'")
         if (self.min_length is not None or self.max_length is not None) and self.value_type != "string":
@@ -203,6 +222,8 @@ class OperationDefinition(BaseModel):
         if not self.mutating and self.admission == "agent-mutate":
             raise ValueError("non-mutating operations cannot use agent-mutate admission")
         for name, parameter in self.parameters.items():
+            if parameter.decimal is not None and self.kind != "http":
+                raise ValueError("decimal is supported only for HTTP operations")
             if parameter.less_than is None:
                 continue
             referenced = self.parameters.get(parameter.less_than)
@@ -210,6 +231,8 @@ class OperationDefinition(BaseModel):
                 raise ValueError(f"parameter '{name}' lessThan references unknown parameter '{parameter.less_than}'")
             if referenced.value_type not in {"number", "integer"}:
                 raise ValueError(f"parameter '{name}' lessThan must reference a numeric parameter")
+            if (parameter.decimal is None) != (referenced.decimal is None):
+                raise ValueError("exact decimal comparisons require two decimal parameters")
         normalized_hints = {code.strip(): hint.strip() for code, hint in self.error_hints.items()}
         if any(not code or not hint for code, hint in normalized_hints.items()):
             raise ValueError("errorHints codes and messages must not be empty")

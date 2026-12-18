@@ -1,0 +1,4 @@
+apiVersion: agentqit/v1
+name: decimal-input
+profile: profile.yaml
+registry: [operations.yaml]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -10,6 +11,7 @@ from urllib.parse import quote
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from qa_runtime.contracts import ExitCode
+from qa_runtime.decimals import JsonDecimal
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.lifecycle import CloseAttempt, close_resources
 from qa_runtime.models import ExecutionContext, HttpRequest, HttpServiceConfig, OperationDefinition, Profile
@@ -199,13 +201,21 @@ class HttpOperationHandler:
             for name, location in locations.items()
             if location == HttpParameterLocation.QUERY
         }
-        body_wire_names = {
+        body_wire_names = Counter(
             operation.parameters[name].wire_name or name
             for name, location in locations.items()
             if location in {HttpParameterLocation.BODY, HttpParameterLocation.CREDENTIAL_BODY}
-        }
+        )
+        for name, parameter in operation.parameters.items():
+            if parameter.decimal is not None and body_wire_names[parameter.wire_name or name] > 1:
+                raise RuntimeFailure(
+                    ExitCode.INVALID_INPUT,
+                    "REGISTRY_INVALID",
+                    f"HTTP decimal parameter '{name}' shares its JSON field with another body parameter",
+                    source="compiler",
+                )
         duplicate_query = sorted(query_wire_names & set(config.fixed_query))
-        duplicate_body = sorted(body_wire_names & set(config.fixed_body))
+        duplicate_body = sorted(body_wire_names.keys() & set(config.fixed_body))
         if duplicate_query or duplicate_body:
             details = []
             if duplicate_query:
@@ -333,12 +343,17 @@ class HttpOperationHandler:
             elif location == HttpParameterLocation.HEADER:
                 headers[wire_name] = str(value)
             elif location in {HttpParameterLocation.BODY, HttpParameterLocation.CREDENTIAL_BODY}:
-                body[wire_name] = value
+                body[wire_name] = (
+                    JsonDecimal(value) if definition.decimal and definition.decimal.wire == "number" else value
+                )
 
         url = f"{plan.service.base_url.rstrip('/')}/{path.lstrip('/')}"
         headers["traceparent"] = traceparent
         root_parameter = plan.config.body_root_parameter
-        json_body = params.get(root_parameter) if root_parameter is not None else body or None
+        if root_parameter is not None:
+            json_body = body.get(plan.definition.parameters[root_parameter].wire_name or root_parameter)
+        else:
+            json_body = body or None
         return HttpRequest(
             method=plan.config.method,
             url=url,

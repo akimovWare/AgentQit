@@ -107,6 +107,52 @@ def test_http_response_decimals_in_cli_evidence_and_mcp(environment, profile_set
     assert json.loads(mcp_result.content[0].text)["result"]["body"] == expected
 
 
+@pytest.mark.parametrize("wire", ["number", "string"])
+@pytest.mark.parametrize("source", ["param", "input-json", "input-file"])
+def test_exact_cli_decimal_reaches_http_bytes_and_evidence(environment, tmp_path, source, wire):
+    catalog = environment["registry"]
+    document = json.loads(catalog.read_text())
+    document["operations"][0]["parameters"]["amount"] = {
+        "type": "number",
+        "location": "body",
+        "required": True,
+        "decimal": {"precision": 18, "scale": 9, "wire": wire},
+    }
+    catalog.write_text(json.dumps(document))
+    value = "123456789.123456789"
+    raw = json.dumps({"amount": value})
+    path = tmp_path / "input.json"
+    path.write_text(raw)
+    argument = {"param": f'amount="{value}"', "input-json": raw, "input-file": str(path)}[source]
+    args = [f"--{source}", argument]
+    planned = invoke("plan", "create", *args)[1]
+    assert planned["result"]["input"] == {"amount": value} and not environment["calls"]
+    directory = environment["run"]
+    code, result = invoke("invoke", "create", *args, "--run-dir", str(directory), "--allow-mutation")
+    assert code == 0 and result["schema_version"] == "1.0"
+    (request,) = environment["calls"]
+    number = value if wire == "number" else json.dumps(value)
+    assert request.content == ('{"amount":' + number + "}").encode()
+    assert request.headers["content-type"] == "application/json"
+    (saved,) = RunStore(directory).records()
+    assert saved.requested_input == saved.input == planned["result"]["input"]
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity", "1.234", "1000", "1e-50", 0.1, 1, True, None])
+def test_invalid_decimal_is_not_dispatched(environment, value):
+    catalog = environment["registry"]
+    document = json.loads(catalog.read_text())
+    document["operations"][0]["parameters"]["amount"] = {
+        "type": "number",
+        "location": "body",
+        "decimal": {"precision": 5, "scale": 2, "wire": "number"},
+    }
+    catalog.write_text(json.dumps(document))
+    code, result = invoke("invoke", "create", "--input-json", json.dumps({"amount": value}), "--allow-mutation")
+    assert code == 2 and result["error"]["code"] == "INVALID_PARAM"
+    assert result["error"]["execution_outcome"] == "not_sent" and not environment["calls"]
+
+
 def test_plan_validates_mutation_without_io_or_authorization(environment):
     code, payload = invoke("plan", "create", "--input-json", '{"amount":"1.25"}')
     assert code == 0

@@ -1,0 +1,21 @@
+apiVersion: qa.runtime/v1
+kind: OperationRegistry
+operations:
+  - id: quotes.create
+    purpose: Create a synthetic quote with two exact decimal fields.
+    mutating: true
+    parameters:
+      amount:
+        type: number
+        location: body
+        required: true
+        decimal: {precision: 18, scale: 9, wire: number}
+      rate:
+        type: number
+        location: body
+        required: true
+        decimal: {precision: 21, scale: 18, wire: string}
+    config:
+      service: quotes
+      method: POST
+      path: /quotes

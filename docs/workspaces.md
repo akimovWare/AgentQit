@@ -51,6 +51,58 @@ the operation's declared default. Planning and invocation normalize values to
 the declared type. Session journals retain the redacted caller request and
 the effective handler input. See [input evidence](result-contract.md#requested-and-effective-input).
 
+## Exact HTTP request decimals
+
+For a top-level HTTP JSON body parameter, add a `decimal` block to `type: number`.
+This [offline quote workspace](../examples/decimal-input/operations.yaml) uses
+both JSON encodings. Its amount declaration is equivalent to the following YAML.
+
+```yaml
+amount:
+  type: number
+  location: body
+  required: true
+  decimal:
+    precision: 18
+    scale: 9
+    wire: number
+```
+
+Supply fixed-point **strings** in JSON, MCP `inputs`, and YAML defaults. The
+shell quotes below keep the inner JSON quotes intact. Both commands plan the
+same operation offline from the repository root.
+
+```sh
+qa workspace plan quotes.create --workspace examples/decimal-input \
+  --param 'amount="123456789.123456789"' --param 'rate="0.000000000000000010"'
+qa workspace plan quotes.create --workspace examples/decimal-input \
+  --input-file examples/decimal-input/input.json
+```
+
+The [input file](../examples/decimal-input/input.json) also works as the JSON
+object for product CLI `--input-json` or MCP `inputs`. Plans and evidence keep
+the validated strings, including trailing zeros. With `wire: number` on
+`amount` and `wire: string` on `rate`, the HTTP body has these exact bytes.
+
+```json
+{"amount":123456789.123456789,"rate":"0.000000000000000010"}
+```
+
+- `precision` ranges from 1 to 100. `scale` ranges from 0 to `precision`.
+  At most `precision - scale` whole digits and `scale` fractional digits fit.
+  The leading zero before a fraction and the minus sign use no precision.
+  Fractional trailing zeros count. Overflow fails before dispatch, without rounding.
+- Use ASCII digits, an optional minus sign and an optional decimal point with
+  digits on both sides. Omit redundant leading zeros. Exponents, non-finite
+  values, explicit nulls and unquoted JSON numbers are rejected. A client that
+  already rounded a value must obtain the original digits before sending it.
+- Optional inclusive bounds are quoted strings inside `decimal`, for example
+  `minimum: "-1.000"` and `maximum: "1.000"`. Ordinary numeric bounds cannot
+  be mixed with exact ones. `lessThan` requires two exact parameters.
+- The built-in HTTP adapter supports a named JSON field or a scalar
+  `bodyRootParameter`. Nested fields, array items, headers, query/path values,
+  credential body parameters and other transports do not accept this option.
+
 ## Exact HTTP response decimals
 
 Set `httpResponseDecimals: true` at the top level of a profile to read fractional

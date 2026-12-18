@@ -207,6 +207,8 @@ def _invalid_cursor_file() -> RuntimeFailure:
 
 
 def _parameter_placeholder(parameter: ParameterDefinition) -> str | dict[str, Any]:
+    if parameter.decimal:
+        return "<fixed-point decimal string>"
     if parameter.location == "credential-body":
         return "<credential-reference>"
     if parameter.enum:

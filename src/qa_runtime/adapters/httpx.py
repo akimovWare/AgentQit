@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 import httpx
 
 from qa_runtime.contracts import ExitCode
+from qa_runtime.decimals import decimal_body
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.lifecycle import CloseAttempt, close_resources
 from qa_runtime.models import ExecutionContext, HttpRequest, HttpResult
@@ -31,7 +32,14 @@ class HttpxAdapter:
         self._clients: dict[str | None, httpx.AsyncClient] = {}
 
     async def send(self, request: HttpRequest, context: ExecutionContext) -> HttpResult:
-        body_args = {} if request.json_body is None else {"json": request.json_body}
+        headers = dict(request.headers)
+        content = decimal_body(request.json_body)
+        if content is not None:
+            body_args = {"content": content}
+            if not any(key.lower() == "content-type" for key in headers):
+                headers["content-type"] = "application/json"
+        else:
+            body_args = {} if request.json_body is None else {"json": request.json_body}
         try:
             client = self._client or self._client_for(request.tls_ref)
             async with (
@@ -39,7 +47,7 @@ class HttpxAdapter:
                 client.stream(
                     request.method,
                     request.url,
-                    headers=request.headers,
+                    headers=headers,
                     params=request.query,
                     **body_args,
                 ) as response,

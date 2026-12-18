@@ -267,6 +267,13 @@ class QaRuntime:
         resolved: dict[str, Any] = {}
         for parameter_name, definition in operation.parameters.items():
             value = params.get(parameter_name, self._catalog.profile.defaults.get(parameter_name))
+            if definition.decimal is not None and parameter_name in params and value is None:
+                raise RuntimeFailure(
+                    ExitCode.INVALID_INPUT,
+                    "INVALID_PARAM",
+                    f"parameter '{parameter_name}' requires a decimal string when supplied",
+                    source="runtime",
+                )
             if value is None:
                 value = definition.default
             if value is None and definition.required:
@@ -312,6 +319,8 @@ class QaRuntime:
             if isinstance(value, (bool, dict, list, tuple, set)):
                 raise ValueError("must be a string")
             normalized = str(value)
+        elif definition.decimal is not None:
+            normalized = definition.decimal.normalize(value)
         elif definition.value_type in {"number", "integer"}:
             if isinstance(value, bool):
                 raise ValueError(f"must be a {definition.value_type}")

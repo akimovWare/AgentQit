@@ -49,6 +49,9 @@ def test_v1_workspace_plans_without_credentials_or_rewriting_files(tmp_path, mon
     async def exercise():
         application = WorkspaceApplication(Workspace.load(directory))
         try:
+            description = application.describe_operation("items.get")
+            assert "decimal" not in description["parameters"]["itemId"]
+            assert application.workspace.profile.http_response_decimals is False
             result = await application.plan("items.get", {"itemId": "sample-123"})
             assert result.exit_code == 0
             assert result.result["network_checked"] is False
