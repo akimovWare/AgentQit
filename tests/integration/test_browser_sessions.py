@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import anyio
 import pytest
@@ -170,6 +171,41 @@ async def test_sessions_expire_without_recreating_or_repeating_actions(browser_w
         assert result.error.code == "SESSION_EXPIRED"
         await app.sessions.reap_expired()
         assert all(item.closed == 1 and item.calls == [] for item in browsers)
+    finally:
+        await app.aclose()
+
+
+async def test_oversized_completion_preserves_other_evidence_pages(browser_workspace, monkeypatch):
+    monkeypatch.setattr("qa_runtime.evidence.MAX_EVIDENCE_BYTES", 4096)
+    calls = []
+
+    class Http:
+        async def send(self, request, context):
+            calls.append(request)
+            return HttpResult(status_code=200, body="x" * 4096 if len(calls) == 2 else "small")
+
+        async def aclose(self):
+            pass
+
+    app = WorkspaceApplication(browser_workspace, http_factory=Http)
+    try:
+        sid = (await app.open_session()).result["session_id"]
+        results = [await app.invoke("items.list", {}, session_id=sid) for _ in range(3)]
+        large = results[1]
+        assert large.exit_code == 0 and large.result["body"] == "x" * 4096
+        assert large.evidence and "omitted" in large.warnings[-1]
+        for offset, original in enumerate(results):
+            page = app.sessions.evidence(sid, limit=1, offset=offset)
+            assert page["total"] == 3 and page["attempts"][0]["result"]["run_id"] == original.run_id
+        assert app.sessions.evidence(sid, limit=1, offset=1)["attempts"][0]["omitted"] == "result"
+        detail = app.sessions.evidence(sid, limit=1, offset=1, detail=True)["attempts"][0]
+        assert detail["result"]["correlation"]["trace_id"] == large.correlation.trace_id
+        path = Path(large.evidence[0])
+        path.write_text("x" * 4097)
+        recovered = app.sessions.evidence(sid, limit=1, offset=1)
+        assert recovered["total"] == 2 and recovered["oversized_attempts"] == [path.stem]
+        assert recovered["attempts"][0]["result"]["run_id"] == results[2].run_id
+        assert len(calls) == 3
     finally:
         await app.aclose()
 

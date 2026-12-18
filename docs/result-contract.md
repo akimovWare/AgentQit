@@ -87,6 +87,33 @@ to the engine. Backend/browser calls using that session share a durable journal;
 returned `evidence` contains retained record paths. Cancellation can leave a pending
 attempt whose outcome must be investigated.
 
+### Journal byte limit and recovery
+
+Each journal file can contain up to 20,000,000 UTF-8 bytes, including formatting
+and metadata after redaction. If the manifest or pending input exceeds this limit,
+the command returns `EVIDENCE_INPUT_TOO_LARGE` (exit 2, `not_sent`) before dispatch.
+The encoded operation ID may use at most one quarter of the budget because the
+completion repeats it in the command and needs room for outcome metadata.
+
+When a completed record exceeds the limit, the caller still receives the operation
+result and a warning. The journal keeps the attempt and run IDs, correlation,
+status, exit code, execution outcome and retry advice. The environment and error
+code remain available unless either exceeds 16 KiB, in which case that value
+becomes `[omitted]`. The
+record's `omitted: "result"` marks missing result and diagnostic detail. If the
+summary with input exceeds 128 KiB, `omitted: "input_and_result"` marks the missing
+input too. The outer record's `result` remains a completed envelope. A null
+envelope on disk means the attempt is still pending.
+
+`qa run show --run-dir <directory>` and MCP `read_evidence` list oversized files
+from older journals separately under `oversized_attempts`. These IDs come only
+from validated filenames. Their contents remain untouched and unverified. Counts
+and page offsets cover readable attempts only. Keep the originals private and
+check independent state for missing facts. Never repeat an operation to rebuild
+evidence.
+
+### Browser artifacts
+
 Artifact metadata includes opaque ID, session ID, optional originating run ID,
 media type, size, SHA-256, label, local file name, `private`, and `sanitized`.
 Screenshots return metadata; MCP can additionally attach a bounded PNG content block.

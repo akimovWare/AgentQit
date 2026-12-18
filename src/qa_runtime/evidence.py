@@ -11,13 +11,16 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from qa_runtime.contracts import CommandResult, ExitCode
 from qa_runtime.errors import RuntimeFailure
-from qa_runtime.security import SecretRedactor
+from qa_runtime.security import Redactor, SecretRedactor, redact_command_result
+
+MAX_EVIDENCE_BYTES = 20_000_000
+_OMISSION_WARNING = "Evidence exceeded the journal byte limit. Detail was omitted. Do not repeat the operation."
 
 
 class EvidenceScope(BaseModel):
@@ -47,15 +50,41 @@ class EvidenceRecord(BaseModel):
     input: dict[str, Any] = Field(default_factory=dict)
     started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     result: CommandResult | None = None
+    omitted: Literal["result", "input_and_result"] | None = None
 
-
-class EvidenceRedactor(Protocol):
-    def redact(self, value: Any) -> Any: ...
+    def payload(self) -> dict[str, Any]:
+        # Ordinary v1 records keep their existing shape.
+        return self.model_dump(mode="json", warnings="error", exclude={"omitted"} if self.omitted is None else None)
 
 
 def content_digest(value: Any) -> str:
     encoded = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _encode(data: dict[str, Any] | str) -> bytes:
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False).encode()
+
+
+def _compact(payload: dict[str, Any]) -> bytes:
+    """Keep the redacted execution identity and outcome, even for a large error or input."""
+    payload["omitted"] = "result"
+    result = payload["result"]
+    result.update(result=None, warnings=[_OMISSION_WARNING], evidence=[])
+    if error := result["error"]:
+        result["error"] = {
+            key: error[key] for key in ("code", "retryable", "http_status", "execution_outcome", "retry_advice")
+        }
+        result["error"]["message"] = "Error detail omitted due to the journal byte limit"
+    budget = min(MAX_EVIDENCE_BYTES, 128 * 1024)
+    for metadata, key in ((result, "environment"), (result["error"], "code")):
+        if metadata and len(_encode(metadata[key])) > budget // 8:
+            metadata[key] = "[omitted]"
+    encoded = _encode(payload)
+    if len(encoded) > budget:
+        payload.update(input={}, omitted="input_and_result")
+        encoded = _encode(payload)
+    return encoded
 
 
 class RunStore:
@@ -65,7 +94,7 @@ class RunStore:
     so independent processes do not overwrite one shared list of steps.
     """
 
-    def __init__(self, directory: Path, *, redactor: EvidenceRedactor | None = None) -> None:
+    def __init__(self, directory: Path, *, redactor: Redactor | None = None) -> None:
         self.directory = directory.expanduser().absolute()
         self.redactor = redactor if redactor is not None else SecretRedactor()
         self._scope: EvidenceScope | None = None
@@ -96,7 +125,7 @@ class RunStore:
                 self._manifest(directory)
                 record = EvidenceRecord(operation_id=operation_id, input=self.redactor.redact(params))
                 name = self._record_path(record.attempt_id).name
-                payload = record.model_dump(mode="json", warnings="error")
+                payload = record.payload()
                 record = self._record(payload, name)
                 self._publish_new(directory, name, payload)
         except OSError as error:
@@ -123,25 +152,49 @@ class RunStore:
                         raise self._conflict_failure()
                     if result.command not in {f"invoke {record.operation_id}", f"checkpoint {record.operation_id}"}:
                         raise self._conflict_failure()
-                    completed = existing.model_copy(update={"result": result})
-                    payload = self.redactor.redact(completed.model_dump(mode="json", warnings="error"))
+                    # Redact serialized values, preserving protocol keys and retry enums
+                    # even if a registered secret happens to match one of them.
+                    public = CommandResult.model_validate(result.model_dump(mode="json", warnings="error"))
+                    completed = existing.model_copy(
+                        update={
+                            "operation_id": self.redactor.redact(existing.operation_id),
+                            "input": self.redactor.redact(existing.input),
+                            "result": redact_command_result(public, self.redactor),
+                        }
+                    )
+                    payload = completed.payload()
                     self._record(payload, path.name)
-                    self._replace(directory, path.name, payload)
+                    encoded = _encode(payload)
+                    if len(encoded) > MAX_EVIDENCE_BYTES:
+                        encoded = _compact(payload)
+                        self._record(payload, path.name)
+                    self._replace(directory, path.name, encoded)
+                    if payload.get("omitted"):
+                        result.warnings.append(_OMISSION_WARNING)
         except OSError as error:
             raise self._io_failure() from error
         except (ValueError, TypeError) as error:
             raise self._invalid_failure() from error
         return path
 
-    def records(self) -> tuple[EvidenceRecord, ...]:
+    def records(self, *, oversized_attempts: list[str] | None = None) -> tuple[EvidenceRecord, ...]:
+        """Read valid attempts. Recovery callers explicitly collect oversized IDs."""
         try:
             with self._directory_descriptor() as directory:
                 self._manifest(directory)
-                records = [
-                    self._record(self._read(directory, name), name)
-                    for name in os.listdir(directory)
-                    if name.startswith("attempt_") and name.endswith(".json")
-                ]
+                records = []
+                for name in os.listdir(directory):
+                    if not (name.startswith("attempt_") and name.endswith(".json")):
+                        continue
+                    try:
+                        records.append(self._record(self._read(directory, name), name))
+                    except RuntimeFailure as error:
+                        if error.code != "EVIDENCE_TOO_LARGE" or oversized_attempts is None:
+                            raise
+                        # Never trust or parse the oversized contents, even for identity.
+                        oversized_attempts.append(self._record_path(name.removesuffix(".json")).stem)
+                if oversized_attempts:
+                    oversized_attempts.sort()
             return tuple(sorted(records, key=lambda record: (record.started_at, record.attempt_id)))
         except (OSError, ValueError, TypeError) as error:
             raise self._invalid_failure() from error
@@ -167,12 +220,15 @@ class RunStore:
 
     def _record(self, payload: dict[str, Any], name: str) -> EvidenceRecord:
         try:
-            if not isinstance(payload, dict) or not EvidenceRecord.model_fields.keys() <= payload.keys():
+            required = EvidenceRecord.model_fields.keys() - {"omitted"}
+            if not isinstance(payload, dict) or not required <= payload.keys():
                 raise self._invalid_failure()
             record = EvidenceRecord.model_validate(payload)
             if self._record_path(record.attempt_id).name != name or record.started_at.tzinfo is None:
                 raise self._invalid_failure()
             if not record.operation_id.strip():
+                raise self._invalid_failure()
+            if record.omitted and (record.result is None or record.result.result is not None):
                 raise self._invalid_failure()
             if record.result is not None and record.result.command not in {
                 f"invoke {record.operation_id}",
@@ -212,9 +268,20 @@ class RunStore:
 
     @classmethod
     def _publish_new(cls, directory: int, name: str, data: dict[str, Any]) -> None:
+        encoded = _encode(data)
+        # A completion repeats the ID in its command. Reserve half the budget
+        # for the run identity, trace, outcome and compact diagnostics.
+        if len(encoded) > MAX_EVIDENCE_BYTES or len(_encode(data.get("operation_id", ""))) > MAX_EVIDENCE_BYTES // 4:
+            raise RuntimeFailure(
+                ExitCode.INVALID_INPUT,
+                "EVIDENCE_INPUT_TOO_LARGE",
+                "Input or manifest exceeds the evidence journal byte limit",
+                source="evidence",
+                execution_outcome="not_sent",
+            )
         temporary = f".{uuid.uuid4().hex}.tmp"
         try:
-            cls._create(directory, temporary, data)
+            cls._create(directory, temporary, encoded)
             # Unlike O_EXCL followed by writes to the public name, link publishes a
             # complete file without replacing a manifest created by another process.
             os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
@@ -223,10 +290,10 @@ class RunStore:
                 os.unlink(temporary, dir_fd=directory)
 
     @classmethod
-    def _replace(cls, directory: int, name: str, data: dict[str, Any]) -> None:
+    def _replace(cls, directory: int, name: str, encoded: bytes) -> None:
         temporary = f".{uuid.uuid4().hex}.tmp"
         try:
-            cls._create(directory, temporary, data)
+            cls._create(directory, temporary, encoded)
             os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
         finally:
             # Publication is the commit point. A cleanup failure must not turn a
@@ -234,9 +301,10 @@ class RunStore:
             with suppress(OSError):
                 os.unlink(temporary, dir_fd=directory)
 
-    @staticmethod
-    def _create(directory: int, name: str, data: dict[str, Any]) -> None:
-        encoded = json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False).encode()
+    @classmethod
+    def _create(cls, directory: int, name: str, encoded: bytes) -> None:
+        if len(encoded) > MAX_EVIDENCE_BYTES:
+            raise cls._too_large_failure()
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(name, flags, 0o600, dir_fd=directory)
         with os.fdopen(descriptor, "wb") as stream:
@@ -253,12 +321,12 @@ class RunStore:
     @classmethod
     def _read_descriptor(cls, descriptor: int) -> dict[str, Any]:
         try:
-            if os.fstat(descriptor).st_size > 20_000_000:
-                raise ValueError("invalid evidence file")
+            if os.fstat(descriptor).st_size > MAX_EVIDENCE_BYTES:
+                raise cls._too_large_failure()
             with os.fdopen(descriptor, "rb", closefd=False) as stream:
-                encoded = stream.read(20_000_001)
-            if len(encoded) > 20_000_000:
-                raise ValueError("invalid evidence file")
+                encoded = stream.read(MAX_EVIDENCE_BYTES + 1)
+            if len(encoded) > MAX_EVIDENCE_BYTES:
+                raise cls._too_large_failure()
             payload = json.loads(encoded)
             if not isinstance(payload, dict):
                 raise ValueError("expected an object")
@@ -275,6 +343,15 @@ class RunStore:
                 "run directory belongs to another product, profile or registry revision; use a new directory",
                 source="evidence",
             )
+
+    @staticmethod
+    def _too_large_failure() -> RuntimeFailure:
+        return RuntimeFailure(
+            ExitCode.INVALID_INPUT,
+            "EVIDENCE_TOO_LARGE",
+            "Evidence file exceeds the journal byte limit. Inspect state before considering a retry.",
+            source="evidence",
+        )
 
     @staticmethod
     def _conflict_failure() -> RuntimeFailure:

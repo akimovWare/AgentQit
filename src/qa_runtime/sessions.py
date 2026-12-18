@@ -271,10 +271,11 @@ class SessionManager:
         session = self._lookup(session_id)
         if not 1 <= limit <= 100 or offset < 0:
             raise RuntimeFailure(ExitCode.INVALID_INPUT, "EVIDENCE_INPUT_INVALID", "Invalid evidence page bounds")
-        records = session.journal.records()
+        oversized: list[str] = []
+        records = session.journal.records(oversized_attempts=oversized)
         attempts = []
         for item in records[offset : offset + limit]:
-            payload = item.model_dump(mode="json")
+            payload = item.payload()
             if not detail:
                 payload.pop("input", None)
                 payload["input_keys"] = list(item.input)
@@ -299,7 +300,10 @@ class SessionManager:
                 payload["result"] = None
                 payload["record_not_inlined"] = True
             attempts.append(payload)
-        return {"session_id": session_id, "attempts": attempts, "total": len(records), "offset": offset, "limit": limit}
+        page = {"session_id": session_id, "attempts": attempts, "total": len(records), "offset": offset, "limit": limit}
+        if oversized:
+            page["oversized_attempts"] = oversized
+        return page
 
     async def aclose(self) -> None:
         self._closing = True

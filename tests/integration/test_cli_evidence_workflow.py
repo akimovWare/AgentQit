@@ -157,6 +157,39 @@ def test_scope_mismatch_stops_next_mutation_before_io(environment):
     assert not environment["calls"]
 
 
+def test_oversized_journal_input_prevents_mutation(environment, monkeypatch):
+    monkeypatch.setattr("qa_runtime.evidence.MAX_EVIDENCE_BYTES", 2048)
+    registry = environment["registry"]
+    document = json.loads(registry.read_text())
+    document["operations"][0]["parameters"]["note"] = {"type": "string", "location": "body"}
+    registry.write_text(json.dumps(document))
+    code, result = invoke(
+        "invoke",
+        "create",
+        "--input-json",
+        json.dumps({"amount": 2, "note": "🐈" * 600}),
+        "--run-dir",
+        str(environment["run"]),
+        "--allow-mutation",
+    )
+    assert code == 2 and result["error"]["code"] == "EVIDENCE_INPUT_TOO_LARGE"
+    assert result["error"]["execution_outcome"] == "not_sent"
+    assert not environment["calls"] and not RunStore(environment["run"]).records()
+
+
+def test_run_show_identifies_oversized_entries_separately(environment, monkeypatch):
+    monkeypatch.setattr("qa_runtime.evidence.MAX_EVIDENCE_BYTES", 4096)
+    directory = environment["run"]
+    assert invoke("invoke", "read", "--run-dir", str(directory))[0] == 0
+    store = RunStore(directory)
+    bad = store.begin("read", {})
+    (directory / f"{bad.attempt_id}.json").write_text("x" * 4097)
+    code, result = invoke("run", "show", "--run-dir", str(directory))
+    assert code == 0 and result["result"]["oversized_attempts"] == [bad.attempt_id]
+    assert len(result["result"]["attempts"]) == 1 and result["result"]["pending_count"] == 0
+    assert len(environment["calls"]) == 1
+
+
 def test_failed_evidence_finish_preserves_outcome_and_pending_attempt(environment, monkeypatch):
     def fail(*args):
         raise RuntimeFailure(ExitCode.ENVIRONMENT_UNAVAILABLE, "EVIDENCE_UNAVAILABLE", "write failed")

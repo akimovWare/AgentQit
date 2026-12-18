@@ -1532,12 +1532,14 @@ def show_run(
     try:
         store = RunStore(run_dir)
         manifest = store.manifest()
-        records = store.records()
+        oversized: list[str] = []
+        records = store.records(oversized_attempts=oversized)
         steps = [
-            record.model_dump(mode="json")
+            record.payload()
             if full
             else {
                 "attempt_id": record.attempt_id,
+                **({"omitted": record.omitted} if record.omitted else {}),
                 "operation_id": record.operation_id,
                 "input": record.input,
                 "started_at": record.started_at.isoformat(),
@@ -1556,6 +1558,7 @@ def show_run(
             {
                 "manifest": manifest.model_dump(mode="json"),
                 "attempts": steps,
+                **({"oversized_attempts": oversized} if oversized else {}),
                 "pending_count": sum(record.result is None for record in records),
                 "pending_rule": "A pending attempt has unknown outcome; observe state before considering any retry.",
             },
