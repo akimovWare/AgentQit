@@ -57,7 +57,7 @@ async def assign(arm, tasks, coordinator, trace):
     # The coordinator can schedule public requirements only. Retry one
     # invalid proposal before giving up, charging both requests.
     for attempt in range(2):
-        with trace.record("model", "allocate") as event:
+        async with trace.decision("allocate") as event:
             event.retries = attempt
             if isinstance(coordinator, Scripted):
                 event.tokens = event.cost = 0
@@ -110,6 +110,7 @@ class Batch:
         self.arm, self.regime, self.settings = arm, regime, settings
         self.worker, self.coordinator = worker, coordinator
         self.id = uuid4().hex
+        self.started = None
         self.cases = [(task, defect) for task in tasks for defect in (False, True)]
         random.Random(settings.seed).shuffle(self.cases)
         self.attempts: list[Attempt] = []
@@ -154,12 +155,14 @@ class Batch:
                 if trace:
                     now = time.monotonic()
                     if outcome is None or now - trace.started >= trace.deadline_seconds:
-                        outcome = Outcome(trace, defective, None, "expired", now)
+                        outcome = Outcome(trace, defective, trace.verdict, "expired", now)
                     elif trace.recovery or (self.meter.stopped and outcome.result == "infrastructure_error"):
                         outcome = Outcome(trace, defective, outcome.claim, "missing_evidence", now)
                     self.attempts.append(Attempt(index, delay, outcome))
 
     async def run(self):
+        if self.started is not None:
+            raise RuntimeError("Each Batch is single-use. Create a new batch for each run.")
         cfg = self.settings
         self.started = time.monotonic()
         deadline = None

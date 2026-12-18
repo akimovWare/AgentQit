@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .events import Trace, TracedClient, envelope
 from .runner import TITLE, call
@@ -38,6 +38,15 @@ class Meter:
     per_request: int
     stopped: str | None = None
     charged_tokens: int = 0
+    pending: int = 0
+    settled: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def wait_for_credit(self):
+        # Zero available tokens may mean another decision is still in flight.
+        # Wake all waiters to recheck the balance before synchronous admission.
+        while self.tokens == 0 and self.pending and not self.stopped:
+            self.settled.clear()
+            await self.settled.wait()
 
     def admit(self, kind, name, remote):
         # Synchronous reservation across workers before the first await. A
@@ -68,12 +77,15 @@ class Meter:
         if self.tokens is not None:
             reserved = min(reserved, self.tokens)
             self.tokens -= reserved
+        self.pending += reserved
         return reserved
 
     def settle(self, event):
         reserved = event.token_limit
         if reserved is None:
             return
+        self.pending -= reserved
+        self.settled.set()
         charged = event.tokens if event.tokens is not None else reserved
         self.charged_tokens += charged
         if charged > reserved:
@@ -88,6 +100,13 @@ class TeamTrace(Trace):
     meter: Meter
     remote: bool
     recovery: str | None = None
+
+    @asynccontextmanager
+    async def decision(self, name):
+        if self.remote:
+            await self.meter.wait_for_credit()
+        async with super().decision(name) as event:
+            yield event
 
     @contextmanager
     def record(self, kind, name):

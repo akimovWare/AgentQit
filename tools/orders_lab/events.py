@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -43,6 +43,7 @@ class Trace:
     started: float = field(default_factory=time.monotonic)
     events: list[Event] = field(default_factory=list)
     reconciled: int | None = None
+    verdict: str | None = None
 
     @contextmanager
     def record(self, kind, name):
@@ -54,6 +55,11 @@ class Trace:
                 event.status = "ok"
         finally:
             event.duration = time.monotonic() - self.started - event.start
+
+    @asynccontextmanager
+    async def decision(self, name):
+        with self.record("model", name) as event:
+            yield event
 
     def reconcile(self, page):
         attempts = [e for e in self.events if e.kind == "tool" and e.name in JOURNALED]

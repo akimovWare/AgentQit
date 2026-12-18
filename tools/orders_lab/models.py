@@ -76,7 +76,7 @@ class Endpoint:
         history = []
         choices = ["discover", "plan", *dict.fromkeys(STEPS[trace.task])]
         for _ in range(32):
-            with trace.record("model", "choose") as event:
+            async with trace.decision("choose") as event:
                 decision = Decision.model_validate(
                     await self.request(
                         {

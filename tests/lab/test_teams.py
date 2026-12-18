@@ -229,3 +229,52 @@ async def test_fabricated_findings_remain_false_alarms_or_incomplete(monkeypatch
     assert result["incomplete_attempts"] == 6
     assert result["verified_findings"] == result["coverage"] == result["recall"] == 0
     assert not result["target_reached"] and result["target_seconds"] is None
+
+
+async def test_workers_wait_for_reserved_tokens_before_declaring_exhaustion(monkeypatch):
+    async def bridge(self, payload):
+        await asyncio.sleep(0.025)
+        history = payload["history"]
+        if len(history) == 3:
+            verdict = "PASS" if len(history[-1]["value"]["orders"]) == 1 else "FAIL"
+            return {"verdict": verdict, "refs": [h["ref"] for h in history], "tokens": 1}
+        return {"action": ("create", "replay", "list")[len(history)], "tokens": 1}
+
+    monkeypatch.setattr(Endpoint, "request", bridge)
+    settings = Settings(tokens=20, per_request=20, parallel=2)
+    worker = Endpoint("http://127.0.0.1", "v1")
+    batch = Batch("static", "budget", settings, worker=worker, tasks=("replay",))
+    report = await batch.run()
+    assert report["stopped"] is None and report["verified_cases"] == 2
+    assert report["tokens"] == report["charged_tokens"] == 8
+    assert batch.meter.tokens == 12 and batch.meter.pending == 0
+
+
+async def test_batch_cannot_reuse_evidence_or_timestamps():
+    batch = Batch("single", "budget", tasks=("replay",))
+    result = await batch.run()
+    with pytest.raises(RuntimeError, match="single-use"):
+        await batch.run()
+    assert result == batch.report()
+    assert result["attempts"] == 2 and result["target_seconds"] >= 0
+
+
+async def test_timeout_during_teardown_preserves_false_alarm_without_credit(monkeypatch):
+    original = trials.fixture
+
+    @asynccontextmanager
+    async def delayed(*args):
+        async with original(*args) as pair:
+            yield pair
+            await asyncio.Future()
+
+    async def bridge(self, payload):
+        return {"verdict": "FAIL", "refs": ["made-up"], "tokens": 1}
+
+    monkeypatch.setattr(Endpoint, "request", bridge)
+    monkeypatch.setattr(trials, "fixture", delayed)
+    worker = Endpoint("http://127.0.0.1", "v1")
+    batch = Batch("static", "deadline", Settings(seconds=2), worker=worker, tasks=("replay",))
+    report = await asyncio.wait_for(batch.run(), 10)
+    assert report["expired"] == 2 and report["false_alarms"] == 1
+    assert report["verified_cases"] == report["verified_findings"] == 0

@@ -140,7 +140,9 @@ journal judgment costs one call. MCP calls and the judge also consume
 tool credit. Opening reserves credit for closing. Exhaustion stops further
 admissions. A decision reserves up to `--per-request` tokens (default
 1024). The bridge must enforce the supplied limit across input and output
-and disable hidden retries. Known unused credit returns to the team.
+and disable hidden retries. Workers wait for outstanding
+reservations when the available balance reaches zero. Known unused credit
+returns to the team.
 Missing usage consumes the reservation and leaves reported usage null.
 A bridge reporting excess usage stops the batch with `bridge_overrun`.
 The runner cannot undo work inside a misconfigured bridge. Scripted

@@ -46,6 +46,7 @@ async def run_trial(trace: Trace, defective: bool, model, *, client_factory=Trac
             try:
                 try:
                     claim = await model.run(trace, channel(client, sid, origin, trace.task))
+                    trace.verdict = claim.verdict if claim else None
                 except (TimeoutError, MissingEvidence):
                     claim = None
                 page = await evidence(client, sid)
