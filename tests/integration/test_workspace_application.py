@@ -13,6 +13,7 @@ from qa_runtime.adapters.httpx import HttpxAdapter
 from qa_runtime.application import WorkspaceApplication
 from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
+from qa_runtime.handlers.http import HttpOperationHandler
 from qa_runtime.models import HttpResult
 from qa_runtime.onboarding import build_setup_plan
 from qa_runtime.workspace import Workspace
@@ -202,6 +203,68 @@ async def test_mutation_rejected_before_dispatch_is_recorded_as_not_sent(recorde
     (attempt,) = app.sessions.evidence(sid, detail=True)["attempts"]
     assert attempt["result"]["run_id"] == result.run_id
     assert attempt["result"]["error"]["execution_outcome"] == "not_sent"
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+async def test_rejected_preparation_consumes_session_operation_limit(recorded_session, checkpoint):
+    app, port, sid = recorded_session
+    app.sessions.settings.max_operations = 1
+    if checkpoint:
+        rejected = await app.capture("orders.get", session_id=sid)
+        assert rejected.error.code == "CHECKPOINT_UNSUPPORTED"
+    else:
+        rejected = await app.invoke("orders.get", {"id": 0}, session_id=sid)
+        assert rejected.error.code == "INVALID_PARAM"
+    assert rejected.error.execution_outcome == "not_sent"
+    blocked = await app.invoke("orders.get", {"id": 1}, session_id=sid)
+    assert blocked.error.code == "SESSION_OPERATION_LIMIT" and not port.calls
+    (attempt,) = app.sessions.evidence(sid, detail=True)["attempts"]
+    assert attempt["requested_input"] == ({} if checkpoint else {"id": 0})
+    assert attempt["input"] == {} and attempt["result"]["error"]["execution_outcome"] == "not_sent"
+
+
+async def test_workspace_evidence_precedes_credential_substitution(tmp_path, monkeypatch):
+    workspace(tmp_path)
+    profile = tmp_path / "profile.yaml"
+    profile.write_text(profile.read_text() + 'defaults: {warehouse: "7"}\n')
+    catalog = tmp_path / "operations.yaml"
+    registry = yaml.safe_load(catalog.read_text())
+    registry["operations"][1]["parameters"] = {
+        "quantity": {"type": "integer", "default": 3, "location": "body"},
+        "warehouse": {"type": "integer", "location": "body"},
+        "reference": {"type": "string", "location": "credential-body"},
+    }
+    catalog.write_text(yaml.safe_dump(registry))
+    received, pending = [], []
+
+    class Handler(HttpOperationHandler):
+        async def execute(self, plan, params, context):
+            received.append(dict(params))
+            pending.append(app.sessions.evidence(context.session_id, detail=True)["attempts"][-1])
+            return await super().execute(plan, params, context)
+
+    monkeypatch.setattr("qa_runtime.bootstrap.HttpOperationHandler", Handler)
+    port = RecordingPort()
+    app = WorkspaceApplication(
+        Workspace.load(tmp_path),
+        env={"ORDERS_TOKEN": "synthetic-private-token"},
+        http_factory=lambda: port,
+        mutations_allowed=True,
+    )
+    try:
+        sid = (await app.open_session()).result["session_id"]
+        inputs = {"reference": "orders/token", "quantity": "3"}
+        result = await app.invoke("orders.create", inputs, allow_mutation=True, session_id=sid)
+        assert result.exit_code == 0
+        assert received == [{"quantity": 3, "warehouse": 7, "reference": "orders/token"}]
+        assert pending[0]["requested_input"] == inputs and pending[0]["input"] == received[0]
+        assert pending[0]["result"] is None
+        assert port.calls[0][0].json_body["reference"] == "synthetic-private-token"
+        (saved,) = app.sessions.evidence(sid, detail=True)["attempts"]
+        assert saved["input"] == received[0] and saved["requested_input"] == inputs
+        assert "synthetic-private-token" not in json.dumps(saved)
+    finally:
+        await app.aclose()
 
 
 async def test_external_cancellation_keeps_a_pending_attempt_and_releases_session(recorded_session):

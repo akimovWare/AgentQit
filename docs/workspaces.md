@@ -44,6 +44,13 @@ An optional `product` selects an installed plugin for special composition; local
 `profile: qa.yaml` in `agentqit.yaml`; the filename is not fixed. Keep the workspace
 outside the installed tool environment so application upgrades do not replace it.
 
+## Parameter defaults and evidence
+
+For an omitted parameter, the runtime checks profile `defaults` before using
+the operation's declared default. Planning and invocation normalize values to
+the declared type. Session journals retain the redacted caller request and
+the effective handler input. See [input evidence](result-contract.md#requested-and-effective-input).
+
 ## Exact HTTP response decimals
 
 Set `httpResponseDecimals: true` at the top level of a profile to read fractional

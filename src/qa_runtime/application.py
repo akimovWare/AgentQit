@@ -256,16 +256,21 @@ class WorkspaceApplication:
                     result=payload,
                 )
             else:
-                if session is not None:
-                    if session.operation_count >= self.sessions.settings.max_operations:
-                        raise RuntimeFailure(
-                            ExitCode.BLOCKED,
-                            "SESSION_OPERATION_LIMIT",
-                            "Task operation limit reached",
-                            execution_outcome="not_sent",
-                        )
-                    attempt = session.journal.begin(operation_id, runtime.public_input(operation_id, params))
+                if session is not None and session.operation_count >= self.sessions.settings.max_operations:
+                    raise RuntimeFailure(
+                        ExitCode.BLOCKED,
+                        "SESSION_OPERATION_LIMIT",
+                        "Task operation limit reached",
+                        execution_outcome="not_sent",
+                    )
+
+                def record_input(requested: dict[str, Any], effective: dict[str, Any] | None) -> None:
+                    nonlocal attempt
+                    attempt = session.journal.begin(
+                        operation_id, effective or {}, requested_input=requested, started_at=started_at
+                    )
                     session.operation_count += 1
+
                 budget = self.workspace.manifest.limits.operation_timeout_seconds
                 if session is not None:
                     budget = min(budget, self.sessions.remaining_seconds(session))
@@ -277,6 +282,7 @@ class WorkspaceApplication:
                         context=context,
                         allow_mutation=allow_mutation,
                         capture_only=capture_only,
+                        record_input=record_input if session is not None else None,
                     )
         except TimeoutError:
             executing = context is not None

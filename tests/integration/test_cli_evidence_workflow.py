@@ -16,6 +16,7 @@ from qa_runtime.contracts import ExitCode
 from qa_runtime.engine import QaRuntime
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.evidence import RunStore
+from qa_runtime.handlers.http import HttpOperationHandler
 from qa_runtime.ports.product import ProductPlugin
 from qa_runtime.registry import OperationRegistry
 
@@ -144,6 +145,52 @@ def test_journal_saves_input_before_mutation_and_restores_sanitized_result(envir
     assert restored["pending_count"] == 0
     assert restored["attempts"][0]["input"] == {"amount": 2}
     assert len(environment["calls"]) == 1
+
+
+def test_cli_prepares_input_once_and_records_both_views_before_dispatch(environment, monkeypatch):
+    directory = environment["run"]
+    profile = environment["profile"]
+    profile.write_text(profile.read_text() + 'defaults: {warehouse: "7"}\n')
+    registry = environment["registry"]
+    document = json.loads(registry.read_text())
+    document["operations"][0]["parameters"] = {
+        "quantity": {"type": "integer", "default": 3, "minimum": 1, "location": "body"},
+        "warehouse": {"type": "integer", "location": "body"},
+        "note": {"type": "string", "location": "body"},
+    }
+    registry.write_text(json.dumps(document))
+    validations, pending = [], []
+
+    class Handler(HttpOperationHandler):
+        def validate_input(self, plan, params):
+            validations.append(dict(params))
+
+        def redact_input(self, plan, params):
+            params["note"] = "***"
+            return params
+
+        async def execute(self, plan, params, context):
+            pending.append(RunStore(directory).records()[-1])
+            return await super().execute(plan, params, context)
+
+    monkeypatch.setattr("qa_runtime.bootstrap.HttpOperationHandler", Handler)
+    args = ["invoke", "create", "--allow-mutation", "--run-dir", str(directory), "--input-json"]
+    for extra in ({}, {"quantity": "3"}):
+        assert invoke(*args, json.dumps({"note": "private-note", **extra}))[0] == 0
+    rejected = invoke(*args, '{"quantity":0}')[1]
+    assert rejected["error"]["code"] == "INVALID_PARAM" and rejected["error"]["execution_outcome"] == "not_sent"
+    assert validations == [{"quantity": 3, "warehouse": 7, "note": "private-note"}] * 2
+    assert [json.loads(request.content) for request in environment["calls"]] == validations
+    assert all(item.result is None for item in pending)
+    shown = invoke("run", "show", "--run-dir", str(directory), "--full")[1]["result"]["attempts"]
+    assert [item.requested_input for item in pending] == [{"note": "***"}, {"note": "***", "quantity": "3"}]
+    assert [item["requested_input"] for item in shown] == [item.requested_input for item in pending]
+    assert [item["input"] for item in shown] == [{"quantity": 3, "warehouse": 7, "note": "***"}] * 2
+    assert [item.input for item in pending] == [item["input"] for item in shown]
+    assert "private-note" not in json.dumps(shown)
+    code, planned = invoke("plan", "create", "--input-json", '{"note":"private-note"}')
+    assert code == 0 and planned["result"]["input"]["note"] == "***"
+    assert "private-note" not in json.dumps(planned)
 
 
 def test_scope_mismatch_stops_next_mutation_before_io(environment):

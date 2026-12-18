@@ -119,6 +119,7 @@ async def test_browser_and_backend_share_session_evidence_and_input_redaction(br
         records = app.sessions.evidence(session_id, detail=True)["attempts"]
         assert [item["operation_id"] for item in records] == ["browser.observe", "browser.fill", "items.list"]
         assert records[1]["input"]["value"] == "***"
+        assert records[1]["requested_input"]["value"] == "***"
         assert filled.evidence
         blocked = await app.invoke(
             "browser.fill",
@@ -142,6 +143,9 @@ async def test_browser_and_backend_share_session_evidence_and_input_redaction(br
             allow_mutation=True,
         )
         assert filled.exit_code == 0 and "synthetic-secret" not in filled.model_dump_json()
+        credential = app.sessions.evidence(session_id, detail=True)["attempts"][-1]
+        assert credential["requested_input"]["credential_ref"] == credential["input"]["credential_ref"] == "ui/password"
+        assert "synthetic-secret" not in json.dumps(credential)
         shot = await app.invoke("browser.screenshot", {}, session_id=session_id)
         info, image = await app.sessions.read_artifact(session_id, shot.result["artifact"]["id"])
         assert info.session_id == session_id and image.startswith(b"\x89PNG")

@@ -278,6 +278,7 @@ class SessionManager:
             payload = item.payload()
             if not detail:
                 payload.pop("input", None)
+                payload.pop("requested_input", None)
                 payload["input_keys"] = list(item.input)
                 payload["result"] = (
                     None
@@ -297,6 +298,7 @@ class SessionManager:
                 )
             elif len(item.model_dump_json()) > 128 * 1024:
                 payload.pop("input", None)
+                payload.pop("requested_input", None)
                 payload["result"] = None
                 payload["record_not_inlined"] = True
             attempts.append(payload)

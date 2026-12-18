@@ -195,6 +195,25 @@ def test_begin_returns_the_canonical_persisted_input(tmp_path: Path) -> None:
     assert store.records()[0].input == {"amount": "1.20", "ids": ["one", "two"]}
 
 
+def test_legacy_input_is_distinct_from_an_empty_request_and_both_views_are_redacted(tmp_path):
+    redactor = SecretRedactor()
+    store = RunStore(tmp_path, redactor=redactor)
+    store.initialize(_scope())
+    legacy = store.begin("example.read", {"quantity": "3"})
+    assert "requested_input" not in json.loads((tmp_path / f"{legacy.attempt_id}.json").read_text())
+    store.finish(legacy, _result())
+    store.begin("example.read", {"quantity": 3}, requested_input={})
+    data = {"password": "private", "note": "later-secret"}
+    pending = store.begin("example.read", data, requested_input=data)
+    assert pending.input["password"] == pending.requested_input["password"] == "***"
+    redactor.register("later-secret")
+    store.finish(pending, _result())
+    old, empty, saved = RunStore(tmp_path).records()
+    assert old.requested_input is None and old.input == {"quantity": "3"}
+    assert empty.requested_input == {} and empty.input == {"quantity": 3}
+    assert saved.requested_input == saved.input == {"password": "***", "note": "***"}
+
+
 def test_pending_attempt_survives_process_interruption(tmp_path: Path) -> None:
     script = """
 import os

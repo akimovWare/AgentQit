@@ -3,7 +3,8 @@ from __future__ import annotations
 import secrets
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from copy import deepcopy
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from math import isfinite
@@ -11,7 +12,7 @@ from typing import Any
 
 import anyio
 
-from qa_runtime.compiler import CompiledCatalog
+from qa_runtime.compiler import CompiledCatalog, CompiledOperation
 from qa_runtime.contracts import CommandResult, ErrorItem, ExitCode, ResultStatus
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.models import ExecutionContext, OperationDefinition, ParameterDefinition
@@ -19,6 +20,9 @@ from qa_runtime.ports.operation import InputRedactor, InputValidator, Observatio
 from qa_runtime.security import SecretRedactor, redact_command_result
 
 _CLEANUP_TIMEOUT_SECONDS = 2.0
+
+# The second argument is absent when admission or input validation fails.
+type InputRecorder = Callable[[dict[str, Any], dict[str, Any] | None], None]
 
 
 class QaRuntime:
@@ -49,7 +53,8 @@ class QaRuntime:
     def public_input(self, operation_id: str, params: dict[str, Any]) -> dict[str, Any]:
         operation = self._catalog.get(operation_id)
         if isinstance(operation.handler, InputRedactor):
-            params = operation.handler.redact_input(operation.plan, params)
+            # A plugin may mask fields in place. Keep the handler's actual input untouched.
+            params = operation.handler.redact_input(operation.plan, deepcopy(params))
         return self._redactor.redact(params)
 
     def redact_result(self, result: CommandResult) -> CommandResult:
@@ -78,6 +83,7 @@ class QaRuntime:
         allow_mutation: bool = False,
         capture_only: bool = False,
         session_id: str | None = None,
+        record_input: InputRecorder | None = None,
     ) -> CommandResult:
         return await self._invoke_with_context(
             operation_id,
@@ -85,6 +91,7 @@ class QaRuntime:
             context=self.new_context(session_id=session_id),
             allow_mutation=allow_mutation,
             capture_only=capture_only,
+            record_input=record_input,
         )
 
     async def _invoke_with_context(
@@ -95,6 +102,7 @@ class QaRuntime:
         context: ExecutionContext,
         allow_mutation: bool,
         capture_only: bool,
+        record_input: InputRecorder | None = None,
     ) -> CommandResult:
         started = time.monotonic_ns()
         started_at = datetime.now(UTC)
@@ -115,34 +123,20 @@ class QaRuntime:
                     "runtime resources have been closed",
                     source="runtime",
                 )
-            if capture_only and (mutating or not isinstance(operation.handler, ObservationHandler)):
-                raise RuntimeFailure(
-                    ExitCode.INVALID_INPUT,
-                    "CHECKPOINT_UNSUPPORTED",
-                    "operation does not support a read-only observation checkpoint",
-                    source="runtime",
-                )
-            if operation.definition.mutating and not allow_mutation:
-                raise RuntimeFailure(
-                    ExitCode.BLOCKED,
-                    "MUTATION_BLOCKED",
-                    "mutating operation requires --allow-mutation",
-                    source="runtime",
-                )
-            if operation.definition.mutating and profile.environment != "qa":
-                raise RuntimeFailure(
-                    ExitCode.BLOCKED,
-                    "MUTATION_ENVIRONMENT_BLOCKED",
-                    "mutating operations require profile environment 'qa'",
-                    source="runtime",
-                )
+            requested = self.public_input(operation_id, params) if record_input is not None else {}
+            try:
+                resolved = self._prepare(operation, params, allow_mutation=allow_mutation, capture_only=capture_only)
+            except Exception:
+                if record_input is not None:
+                    record_input(requested, None)
+                raise
+            if record_input is not None:
+                record_input(requested, self.public_input(operation_id, resolved))
+            execution_started = True
             if capture_only:
-                execution_started = True
                 result = await operation.handler.capture(operation.plan, context)
             else:
-                resolved_params = self.validate_input(operation_id, params)
-                execution_started = True
-                result = await operation.handler.execute(operation.plan, resolved_params, context)
+                result = await operation.handler.execute(operation.plan, resolved, context)
             response = CommandResult.success(
                 command=command,
                 run_id=run_id,
@@ -182,6 +176,35 @@ class QaRuntime:
                 status=self._failure_status(failure),
             )
         return self.redact_result(response)
+
+    def _prepare(
+        self, operation: CompiledOperation, params: dict[str, Any], *, allow_mutation: bool, capture_only: bool
+    ) -> dict[str, Any]:
+        """Authorize and normalize once, without resolving credentials or contacting a transport."""
+        if capture_only:
+            if operation.definition.mutating or not isinstance(operation.handler, ObservationHandler):
+                raise RuntimeFailure(
+                    ExitCode.INVALID_INPUT,
+                    "CHECKPOINT_UNSUPPORTED",
+                    "operation does not support a read-only observation checkpoint",
+                    source="runtime",
+                )
+            return {}
+        if operation.definition.mutating and not allow_mutation:
+            raise RuntimeFailure(
+                ExitCode.BLOCKED,
+                "MUTATION_BLOCKED",
+                "mutating operation requires --allow-mutation",
+                source="runtime",
+            )
+        if operation.definition.mutating and self._catalog.profile.environment != "qa":
+            raise RuntimeFailure(
+                ExitCode.BLOCKED,
+                "MUTATION_ENVIRONMENT_BLOCKED",
+                "mutating operations require profile environment 'qa'",
+                source="runtime",
+            )
+        return self.validate_input(operation.definition.id, params)
 
     @staticmethod
     def _execution_error(

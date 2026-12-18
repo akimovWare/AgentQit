@@ -628,16 +628,24 @@ async def _execute(
     runtime = assembled.runtime
     store = None
     attempt = None
+    started_at = datetime.now(UTC)
+
+    def record_input(requested: dict[str, Any], effective: dict[str, Any] | None) -> None:
+        nonlocal attempt
+        if effective is not None:
+            attempt = store.begin(operation, effective, requested_input=requested, started_at=started_at)
+
     try:
         if run_dir is not None:
             store = RunStore(run_dir, redactor=runtime)
             store.initialize(assembled.evidence_scope)
-            resolved = {} if capture_only else runtime.validate_input(operation, params)
-            attempt = store.begin(operation, resolved)
-        if capture_only:
-            result = await runtime.capture(operation)
-        else:
-            result = await runtime.invoke(operation, params, allow_mutation=allow_mutation)
+        result = await runtime.invoke(
+            operation,
+            params,
+            allow_mutation=allow_mutation,
+            capture_only=capture_only,
+            record_input=record_input if store is not None else None,
+        )
     except BaseException:
         with suppress(Exception):
             await _close_runtime(runtime)
@@ -1362,7 +1370,9 @@ async def _plan_operation(
     runtime = assembled.runtime
     try:
         definition = assembled.registry.get(operation)
-        resolved = runtime.validate_input(operation, params) if validate_input else None
+        resolved = (
+            runtime.public_input(operation, runtime.validate_input(operation, params)) if validate_input else None
+        )
         return runtime.redact(
             {
                 "operation": operation,
@@ -1542,6 +1552,7 @@ def show_run(
                 **({"omitted": record.omitted} if record.omitted else {}),
                 "operation_id": record.operation_id,
                 "input": record.input,
+                **({"requested_input": record.requested_input} if record.requested_input is not None else {}),
                 "started_at": record.started_at.isoformat(),
                 "status": record.result.status if record.result is not None else "pending",
                 "run_id": record.result.run_id if record.result is not None else None,
