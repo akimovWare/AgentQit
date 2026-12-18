@@ -39,6 +39,7 @@ class TaskSession:
     cleanup_started: bool = False
     cleanup_done: Any = field(default_factory=anyio.Event)
     warnings: list[str] = field(default_factory=list)
+    opaque_evidence: bool = False
 
 
 BrowserFactory = Callable[[BrowserSettings, ArtifactStore, SecretRedactor], BrowserPort]
@@ -70,7 +71,7 @@ class SessionManager:
                 )
         return directory
 
-    async def open(self, *, browser: bool = False) -> dict[str, Any]:
+    async def open(self, *, browser: bool = False, opaque_evidence: bool = False) -> dict[str, Any]:
         await self.reap_expired()
         if self._closing:
             raise RuntimeFailure(ExitCode.BLOCKED, "SESSION_MANAGER_CLOSED", "Session manager is closing")
@@ -95,7 +96,17 @@ class SessionManager:
         journal = RunStore(directory / "journal", redactor=redactor)
         # Reserve the opening slot before yielding to the journal worker.
         now = self._clock()
-        session = TaskSession(session_id, now, now, directory, artifacts, journal, redactor, active_calls=1)
+        session = TaskSession(
+            session_id,
+            now,
+            now,
+            directory,
+            artifacts,
+            journal,
+            redactor,
+            active_calls=1,
+            opaque_evidence=opaque_evidence,
+        )
         self._sessions[session_id] = session
         initialized = False
         try:
@@ -201,7 +212,7 @@ class SessionManager:
             "session_id": session.id,
             "status": session.status,
             "browser": session.browser is not None,
-            "journal": str(session.directory / "journal"),
+            **({} if session.opaque_evidence else {"journal": str(session.directory / "journal")}),
             "artifacts": session.artifacts.list(),
             "warnings": list(session.warnings),
         }
@@ -285,9 +296,9 @@ class SessionManager:
             finally:
                 session.cleanup_done.set()
 
-    async def close(self, session_id: str) -> dict[str, Any]:
+    async def close(self, session_id: str, *, wait: bool = False) -> dict[str, Any]:
         session = self._lookup(session_id)
-        if session.active_calls:
+        if session.active_calls and not wait:
             raise RuntimeFailure(ExitCode.BLOCKED, "SESSION_BUSY", "A session operation is still active")
         session.status = "closed"
         await self._cleanup(session)
@@ -302,8 +313,10 @@ class SessionManager:
 
     async def sweep(self) -> None:
         while not self._closing:
-            await anyio.sleep(1)
-            await self.reap_expired()
+            with anyio.move_on_after(1):
+                await self._closed.wait()
+            if not self._closing:
+                await self.reap_expired()
 
     async def read_artifact(self, session_id: str, artifact_id: str):
         return await self._lookup(session_id).artifacts.read(artifact_id)

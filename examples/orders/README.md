@@ -82,3 +82,17 @@ uv run qa product validate --product orders --output json
 For release verification, build/install this example's wheel alongside AgentQit
 in a fresh environment outside both source directories. Browser dependencies and
 binaries remain an explicit optional installation.
+
+## Offline Python host
+
+After installing both wheels from this revision, run the following outside
+the checkout in the installation environment.
+
+```sh
+python -I -m qa_product_orders.embedded
+```
+
+The [standalone consumer](src/qa_product_orders/embedded.py) uses the
+[Python API](../../docs/python-api.md) and the installed Orders entry point.
+It inspects the UUID input and prints a plan for `orders.get` without starting
+the demo service, retrieving credentials or launching a browser.

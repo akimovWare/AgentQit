@@ -353,6 +353,7 @@ async def test_cancel_during_identity_retirement_cannot_dispatch(harness, monkey
     queued = asyncio.create_task(h.app.invoke("read", {}, session_id=h.sid))
     await h.started.wait()
     queued.cancel()
+    h.resume.set()
     with pytest.raises(asyncio.CancelledError):
         await queued
     assert len(h.requests) == 1 and h.clients[0].closes == 1

@@ -14,8 +14,9 @@ The supported extension surface is:
 - `RuntimeFailure`, `ExitCode`, and the common result contract.
 - The compiler/registry interfaces used by generated offline integration tests.
 
-Internal CLI functions, MCP implementation classes, concrete session storage internals,
-and private underscore-prefixed methods are not an embedding SDK contract.
+For a host managing a workspace and tasks, use the [Python embedding API](python-api.md)
+under `qa_runtime.api`. CLI functions, MCP implementation classes, session storage
+internals and underscore-prefixed methods remain private.
 
 Plugin packages and the Orders example pin the runtime version that supplies `qa`.
 Keep the dependency, schema snapshot, and integration tests aligned. Publish a

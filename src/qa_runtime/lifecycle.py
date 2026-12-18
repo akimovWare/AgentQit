@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+import asyncio
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from typing import Any
 
 import anyio
 
@@ -51,3 +53,19 @@ async def close_resources(attempts: Sequence[CloseAttempt], *, source: str, code
             f"{source} resources could not all be closed gracefully",
             source=source,
         ) from first_error
+
+
+async def drain[T](operation: Coroutine[Any, Any, T]) -> T:
+    """Finish before releasing the owner, then propagate direct task cancellation."""
+    with anyio.CancelScope(shield=True):
+        worker = asyncio.create_task(operation)
+        cancelled = None
+        while not worker.done():
+            try:
+                # A late worker error must not replace cancellation delivered to the owner.
+                await asyncio.wait({worker})
+            except asyncio.CancelledError as error:
+                cancelled = error
+        if cancelled is not None:
+            raise cancelled from (None if worker.cancelled() else worker.exception())
+        return worker.result()

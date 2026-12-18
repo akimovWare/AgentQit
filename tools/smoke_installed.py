@@ -1,4 +1,4 @@
-"""Check installed CLI/MCP entry points, import origins, and synthetic UI/API behavior."""
+"""Check installed Python/CLI/MCP entry points, import origins, and synthetic UI/API behavior."""
 
 from __future__ import annotations
 
@@ -53,8 +53,9 @@ async def verify(output: Path, *, with_example: bool, browser: bool) -> dict:
     import qa_cli
     import qa_mcp
     import qa_runtime
+    from qa_runtime import api
 
-    origins = {module.__name__: str(Path(module.__file__).resolve()) for module in [qa_runtime, qa_cli, qa_mcp]}
+    origins = {module.__name__: str(Path(module.__file__).resolve()) for module in [qa_runtime, api, qa_cli, qa_mcp]}
     assert all(Path(value).is_relative_to(Path(sys.prefix).resolve()) for value in origins.values())
     output.mkdir(parents=True, exist_ok=False)
     summary = {"installed_origins": origins, "source_fallback": False}
@@ -80,6 +81,19 @@ async def verify(output: Path, *, with_example: bool, browser: bool) -> dict:
     assert (await command("workspace", "plan", "items.list", "--workspace", str(plain), subprocess_check=True))[
         "network_checked"
     ] is False
+    assert Path(api.__file__).with_name("py.typed").is_file()
+    assert api.API_VERSION == "qa.python/v1"
+    async with api.AgentQit(plain, env={}) as embedded:
+        page = await embedded.search("items.list")
+        item = await embedded.describe(page.operations[0].id)
+        assert isinstance(item, api.OperationDefinition) and item.id == "items.list"
+        plan = await embedded.plan(item.id)
+        assert isinstance(plan, api.CommandResult) and plan.status == api.ResultStatus.SUCCESS
+        assert plan.result["network_checked"] is False
+        async with embedded.session() as session:
+            assert (await session.evidence()).result["total"] == 0
+        assert session.close_result.status == api.ResultStatus.SUCCESS
+    summary["python_api"] = api.API_VERSION
     parameters = StdioServerParameters(
         command=sys.executable,
         args=["-I", "-m", "qa_mcp", "--workspace", str(plain)],
@@ -93,11 +107,17 @@ async def verify(output: Path, *, with_example: bool, browser: bool) -> dict:
     summary["stdio_plan"] = True
     if with_example:
         import qa_product_orders
+        from qa_product_orders.embedded import inspect_orders
 
         origin = Path(qa_product_orders.__file__).resolve()
         assert origin.is_relative_to(Path(sys.prefix).resolve())
         summary["example_origin"] = str(origin)
         assert (await command("product", "validate", "--product", "orders"))["valid"] is True
+        example = await inspect_orders()
+        assert example["api"] == api.API_VERSION and example["operation"] == "orders.get"
+        assert example["order_id"] == {"type": "string", "format": "uuid", "required": True}
+        assert example["plan"]["network_checked"] is False
+        summary["python_orders"] = example["operation"]
     if browser:
         assert with_example
         from qa_product_orders.demo import create_server

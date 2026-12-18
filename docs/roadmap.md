@@ -5,7 +5,8 @@
 - Local YAML workspaces and explicit credential/auth providers.
 - HTTP, PostgreSQL, Kafka, S3, and Kubernetes operations.
 - Bounded discovery, typed input descriptions, and offline planning.
-- Agent-controlled Playwright through task-owned MCP sessions.
+- [Async Python embedding](python-api.md) with managed workspaces and task sessions.
+- Agent-controlled Playwright through task-owned MCP and Python sessions.
 - Context isolation, scoped references, evidence journals, and private artifacts.
 - Versioned configuration schemas, plugin contracts, and package validation.
 
@@ -15,7 +16,7 @@
 - Independent agent evaluations across CLI and MCP hosts.
 - Transport-specific dependency groups.
 - A CLI browser-session interface.
-- Broader platform coverage and an embedding API.
+- Broader platform coverage.
 
 These items are outside the supported API. Scope and compatibility are defined
 in [the architecture](architecture.md), [plugin API](plugin-api.md), and

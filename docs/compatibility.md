@@ -19,7 +19,8 @@ support matrix. See [verification](verification.md).
 | Workspace manifest | `apiVersion: agentqit/v1` | Existing valid v1 manifests keep their meaning in 0.1.x |
 | Profile | Referenced by a v1 workspace | The reviewed v1 profile fields/defaults follow the same policy |
 | Operation catalog | `apiVersion: qa.runtime/v1` | Existing declarations remain accepted in 0.1.x |
-| CLI/MCP results | `schema_version: "1.0"` | Envelope fields, meanings, exit codes, and uncertain-outcome semantics remain compatible in 0.1.x |
+| [Python embedding](python-api.md) | `qa.python/v1` | Documented imports, calls and defaults remain compatible in 0.1.x |
+| CLI/MCP/Python results | `schema_version: "1.0"` | Envelope fields, meanings, exit codes, and uncertain-outcome semantics remain compatible in 0.1.x |
 | Product plugins | `qa.product/v1` and the [documented Python surface](plugin-api.md) | Pin the exact tested AgentQit version |
 | Local session/journal state | Internal | Finish and close tasks before upgrading; active sessions are not portable across versions |
 

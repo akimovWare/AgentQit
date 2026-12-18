@@ -2,7 +2,8 @@
 
 CLI JSON output is exactly one `CommandResult` document. Its `schema_version` is
 `1.0`. Diagnostics must not corrupt stdout. The same facts and errors are reused
-by application adapters; MCP protocol framing is a separate transport layer.
+by application adapters. The [Python API](python-api.md) returns typed envelopes
+with opaque evidence attempt IDs. MCP protocol framing is a separate transport layer.
 `--help` and `--version` produce discovery text rather than operation results.
 
 ## Execution and observations
@@ -95,16 +96,17 @@ is not a claim about backend effects.
 
 Session IDs identify task state; `run_id` identifies an individual operation. The
 execution context carries the optional task session without adding transport logic
-to the engine. Backend/browser calls using that session share a durable journal;
-returned `evidence` contains retained record paths. Cancellation can leave a pending
-attempt whose outcome must be investigated.
+to the engine. Backend/browser calls using that session share a durable journal.
+CLI and MCP return retained record paths in `evidence`. The Python API returns
+opaque attempt IDs. Cancellation can leave a pending attempt whose outcome
+must be investigated.
 
 ### Completion and cleanup
 
 When journaling is enabled, failure to save a pending attempt prevents
 dispatch. A known outcome is recorded before resource cleanup. If completion
 fails, the caller keeps the operation result and receives a warning without
-a completed evidence path. Inspect the journal and application state before
+a completed evidence reference. Inspect the journal and application state before
 retrying. Cleanup failures add a warning to the returned result without changing
 its status or exit code. A completed journal entry can therefore predate a
 cleanup warning. External cancellation during dispatch can leave a pending

@@ -199,7 +199,10 @@ async def execute_operation(
             # dispatch has returned, record the outcome before awaiting cleanup.
             if result is not None and attempt is not None:
                 result = runtime.redact_result(result)
-                result.evidence.append(journal.reference(attempt.attempt_id))
+                if session is not None and session.opaque_evidence:
+                    result.evidence.append(attempt.attempt_id)
+                else:
+                    result.evidence.append(journal.reference(attempt.attempt_id))
                 try:
                     await journal_io(journal.finish, attempt, result)
                 except Exception:

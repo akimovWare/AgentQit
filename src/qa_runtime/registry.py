@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
-from qa_runtime.models import CodecDefinition, OperationDefinition, RegistryDocument
+from qa_runtime.models import CodecDefinition, OperationDefinition, ParameterDefinition, RegistryDocument
 from qa_runtime.security import SecretRedactor
 
 
@@ -107,23 +107,31 @@ class OperationRegistry:
         )
 
     def describe(self, operation_id: str) -> dict[str, Any]:
-        document = self.get(operation_id).model_dump(mode="json", by_alias=True)
+        return self.typed_description(operation_id).model_dump(mode="json", by_alias=True)
+
+    def typed_description(self, operation_id: str) -> OperationDefinition:
+        """Return detached metadata. Masked defaults are placeholders, never execution input."""
+        source = self.get(operation_id)
         redactor = SecretRedactor()
 
-        def mask_defaults(name: str, parameter: dict[str, Any], sensitive: bool = False) -> None:
+        def mask_defaults(name: str, parameter: ParameterDefinition, sensitive: bool = False) -> None:
             # A field named "token" still needs its type, location and constraints.
             sensitive = sensitive or redactor.sensitive_key(name)
-            if parameter["default"] is not None:
-                parameter["default"] = "***" if sensitive else redactor.redact(parameter["default"])
-            for child, schema in (parameter["properties"] or {}).items():
+            if parameter.default is not None:
+                parameter.default = "***" if sensitive else redactor.redact(parameter.default)
+            for child, schema in (parameter.properties or {}).items():
                 mask_defaults(child, schema, sensitive)
-            if parameter["items"] is not None:
-                mask_defaults(name, parameter["items"], sensitive)
+            if parameter.items is not None:
+                mask_defaults(name, parameter.items, sensitive)
 
-        parameters = document.pop("parameters")
-        for name, parameter in parameters.items():
-            mask_defaults(name, parameter)
-        return {**redactor.redact(document), "parameters": parameters}
+        metadata = source.model_dump(mode="json", by_alias=True, exclude={"parameters"})
+        description = OperationDefinition.model_validate(redactor.redact(metadata))
+        # Do not re-validate a redacted decimal default as if it were an actual number.
+        for name, parameter in source.parameters.items():
+            detached = parameter.model_copy(deep=True)
+            mask_defaults(name, detached)
+            description.parameters[name] = detached
+        return description
 
     @staticmethod
     def _summary(operation: OperationDefinition) -> dict[str, object]:
