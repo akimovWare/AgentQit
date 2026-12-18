@@ -86,6 +86,7 @@ class Endpoint:
                             "seed": trace.seed,
                             "prompt": trace.prompt,
                             "role": trace.agent,
+                            **({"token_limit": event.token_limit} if event.token_limit is not None else {}),
                         }
                     )
                 )

@@ -25,6 +25,7 @@ class Event:
     tokens: int | None = None
     cost: float | None = None
     retries: int = 0
+    token_limit: int | None = None
 
 
 @dataclass
