@@ -105,7 +105,7 @@ def test_independent_products_select_their_own_registry_setup_and_credentials(tm
     monkeypatch.setattr("qa_runtime.plugins.entry_points", discover)
     monkeypatch.setattr("qa_cli.execution._credential_source", credentials)
     monkeypatch.setattr(
-        "qa_runtime.bootstrap.HttpxAdapter",
+        "qa_runtime.adapters.httpx.HttpxAdapter",
         lambda **_: HttpxAdapter(httpx.AsyncClient(transport=httpx.MockTransport(respond))),
     )
     monkeypatch.delenv("QA_CLI_PRODUCT", raising=False)

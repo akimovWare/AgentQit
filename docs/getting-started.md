@@ -20,7 +20,9 @@ uv run qa product list --output json
 The scaffold creates a separate package with an empty registry, agent instructions,
 a schema snapshot, and an offline compilation test. It does not invent operations,
 authentication, or a working QA profile. Its runtime dependency is pinned to the
-installed distribution that supplied the `qa` command.
+installed distribution that supplied the `qa` command. When adding a transport
+to a source-build integration, add its [required extras](plugin-api.md) to
+that dependency and test the installed plugin in a fresh environment.
 
 ## Add one operation
 

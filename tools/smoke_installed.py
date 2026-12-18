@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 import threading
-from importlib.metadata import version
+from importlib.metadata import distributions, version
 from pathlib import Path
 
 import anyio
@@ -98,6 +98,29 @@ async def tool(client, name, args):
     result = await client.call_tool(name, args)
     assert not result.is_error, result.structured_content
     return result.structured_content["result"]
+
+
+def ci_transport_checks() -> dict:
+    """Use the CI checkout's wheel, even when the clean install runs from RUNNER_TEMP."""
+    checkout = os.environ.get("GITHUB_WORKSPACE")
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not checkout:
+        return {}
+    source = Path(__file__).resolve().parents[1]
+    if source != Path(checkout).resolve():
+        return {}
+    packages = {item.name.lower() for item in distributions()}
+    assert packages.isdisjoint({"asyncpg", "aiokafka", "pyjks", "botocore", "protobuf", "playwright"})
+    status = {"minimal_install": True}
+    if sys.platform == "linux" and sys.version_info[:2] == (3, 12):
+        (wheel,) = (source / "dist").glob("agentqit-*.whl")
+        completed = subprocess.run(
+            [sys.executable, "-I", source / "tools/verify_transport_installs.py", "--wheel", wheel],
+            check=True,
+            stdout=subprocess.PIPE,
+            timeout=900,
+        )
+        status["transport_profiles"] = json.loads(completed.stdout)
+    return status
 
 
 async def verify(output: Path, *, with_example: bool, browser: bool) -> dict:
@@ -287,6 +310,8 @@ async def verify(output: Path, *, with_example: bool, browser: bool) -> dict:
             server.shutdown()
             server.server_close()
             worker.join(timeout=5)
+    if not with_example and not browser:
+        summary.update(await anyio.to_thread.run_sync(ci_transport_checks))
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     (output / "summary.json").chmod(0o600)
     return summary

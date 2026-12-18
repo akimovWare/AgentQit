@@ -57,6 +57,16 @@ using `model_copy(update=...)`. Reconstructing it from `model_dump()` loses the
 numeric marker. A custom HTTP port must support that encoding explicitly and
 verify the resulting bytes before opting in.
 
+When targeting the [smaller source installation](distribution.md#choose-dependencies-for-a-source-build),
+declare the extras your plugin needs alongside its exact tested runtime pin.
+For example, a plugin using Kafka with descriptor-set values can require
+`agentqit[kafka,protobuf]==VERSION` after replacing `VERSION` with that pin.
+A plugin supplying its own port owns the dependencies of that implementation.
+Injecting a fake transport in offline compilation tests bypasses the default
+driver. A selected Protobuf codec still requires its Python dependency.
+Keep imports of optional SDKs inside product factories or transport-specific
+modules so unrelated discovery remains usable.
+
 Independent integration validation must install the built plugin with the runtime
 in the same environment. A source-path import is useful during development but
 does not prove that packaged catalogs, contracts, guides, and assets are complete.

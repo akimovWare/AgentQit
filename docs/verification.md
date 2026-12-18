@@ -70,6 +70,61 @@ content, and exclusion of operational files. Schema snapshots and a frozen v1
 consumer workspace cover configuration/result compatibility. Release-gate tests
 cover source/version/tag consistency and stale-archive rejection.
 
+## Installed transport matrix
+
+The core CI jobs check that the installed base contains no optional SDKs on
+every supported Python/platform pair. The Linux CPython 3.12 job also runs
+[the transport matrix](../tools/verify_transport_installs.py) through the
+installed smoke check. Reproduce it from a clean checkout after `uv build`.
+
+```sh
+uv run python tools/verify_transport_installs.py --wheel dist/*.whl
+```
+
+It builds the Orders wheel separately and installs both artifacts into fresh
+temporary environments for the base, each named extra, the combined backend
+selection and `full`. Each probe uses isolated Python outside the checkout,
+checks package membership and import origins, plans against a mixed catalog,
+and reads a synthetic loopback endpoint through Python, CLI and MCP stdio.
+Missing dependencies are checked before dispatch. Optional database, Kafka
+and S3 plans stay offline. The browser probe imports Playwright without
+launching or downloading a browser. Provisioned Chromium acceptance remains
+a separate CI job. To constrain third-party versions for comparisons, pass
+`--constraints` with the output of the following command.
+
+```sh
+uv export --frozen --no-dev --all-extras --no-emit-project --no-hashes -o /tmp/agentqit-pins.txt
+```
+
+## Installation size and startup
+
+Run the measurement in each fresh wheel environment from outside the checkout.
+
+```sh
+/absolute/path/to/env/bin/python -I /absolute/path/to/AgentQit/tools/measure_install.py
+```
+
+A Linux CPython 3.12.16 run compared the revision immediately before the dependency split with the source
+candidate using the same pinned dependencies and installed Orders wheel in both.
+The baseline included all previous backend dependencies. Neither environment
+included Playwright. Size sums unique files listed by installed distributions,
+excluding bytecode. It excludes the interpreter, caches and browser binaries.
+Startup is wall time for fresh subprocesses, one discarded warmup per command
+and the median of five measured runs with warm filesystem caches.
+
+| Measure | Before dependency split | Minimal source build |
+| --- | ---: | ---: |
+| Installed distributions including AgentQit and Orders | 58 | 44 |
+| Listed package files | 87.02 MiB | 39.93 MiB |
+| `qa --version` | 891 ms | 521 ms |
+| `qa workspace plan items.list` | 920 ms | 643 ms |
+| `agentqit-mcp --version` | 304 ms | 301 ms |
+
+These local measurements describe startup and installed package files.
+Host load and cache state affect timings. The version command does not
+measure an MCP handshake. CI checks functionality without latency thresholds.
+For operation and session costs see [the runtime benchmark](runtime-benchmark.md).
+
 ## Installed application
 
 Use a fresh environment outside the checkout. Run `tools/smoke_installed.py` with

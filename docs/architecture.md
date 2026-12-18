@@ -57,6 +57,14 @@ admission and prepares input once. If a journal is attached, the runtime
 records a pending attempt before dispatch and persists the returned outcome
 before awaiting resource cleanup. Session ownership stays with the workspace.
 
+Composition selects operation kinds before constructing built-in handlers.
+`TransportFactory` imports each default adapter only when the corresponding
+port is needed. An injected port bypasses its factory. Multiple selected
+Kafka handlers share one port, and an injected port remains owned by the
+build even if the operation does not use it. The catalog loads only codecs
+referenced by selected operations. Product handlers cannot claim an unused
+built-in kind. See [transport dependencies](distribution.md#choose-dependencies-for-a-source-build).
+
 `SessionRuntimes` owns a detached runtime per compatible built-in read
 operation in a task session. The application borrows a lease for execution
 and evidence completion. Replacement stops new leases on the retired owner,

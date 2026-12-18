@@ -6,8 +6,8 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from qa_runtime.codecs.protobuf import DescriptorSetProtobufDecoder, DescriptorSetProtobufEncoder
 from qa_runtime.contracts import ExitCode
+from qa_runtime.dependencies import require_extra
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.models import OperationDefinition
 from qa_runtime.ports.decoding import ValueDecoder, ValueEncoder
@@ -81,6 +81,9 @@ def load_codecs(registry: OperationRegistry, operations: tuple[OperationDefiniti
         elif definition.format == "base64":
             codec = _Base64Codec()
         else:
+            with require_extra("protobuf"):
+                from qa_runtime.codecs.protobuf import DescriptorSetProtobufDecoder, DescriptorSetProtobufEncoder
+
             path = definition.descriptor_path
             assert path is not None and definition.message_type is not None
             try:

@@ -17,17 +17,12 @@ classifiers = [
     "Programming Language :: Python :: Implementation :: CPython",
 ]
 dependencies = [
-    "aiokafka>=0.12,<1",
     "anyio>=4.8,<5",
-    "asyncpg>=0.30,<1",
-    "botocore>=1.42,<2",
     "defusedxml>=0.7,<1",
     "httpx>=0.28,<1",
     "mcp>=2,<3",
-    "protobuf>=5,<7",
     "pydantic>=2.10,<3",
     "pydantic-settings>=2.7,<3",
-    "pyjks>=20,<21",
     "pyyaml>=6.0,<7",
     "rich>=13.9,<15",
     "typer>=0.15,<1",
@@ -41,6 +36,22 @@ Changelog = "https://github.com/akimovWare/AgentQit/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 browser = ["playwright>=1.55,<2"]
+postgres = [
+    "asyncpg>=0.30,<1",
+]
+kafka = [
+    "aiokafka>=0.12,<1",
+    "pyjks>=20,<21",
+]
+s3 = [
+    "botocore>=1.42,<2",
+]
+protobuf = [
+    "protobuf>=5,<7",
+]
+full = [
+    "agentqit[browser,kafka,postgres,protobuf,s3]",
+]
 
 [project.scripts]
 qa = "qa_cli.app:main"
@@ -48,6 +59,7 @@ agentqit-mcp = "qa_mcp.__main__:main"
 
 [dependency-groups]
 dev = [
+    "agentqit[kafka,postgres,protobuf,s3]",
     "packaging>=24,<27",
     "pre-commit>=4.6,<5",
     "pytest>=9.0.3,<10",
@@ -59,6 +71,9 @@ dev = [
 
 [tool.uv]
 native-tls = true
+
+[tool.uv.sources]
+agentqit = { workspace = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/qa_runtime", "src/qa_cli", "src/qa_mcp"]

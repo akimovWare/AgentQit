@@ -6,21 +6,11 @@ from typing import Any, Protocol
 
 import anyio
 
-from qa_runtime.adapters.httpx import HttpxAdapter
-from qa_runtime.adapters.kafka import AioKafkaAdapter
-from qa_runtime.adapters.kubernetes import KubectlAdapter
-from qa_runtime.adapters.postgres import AsyncpgAdapter
-from qa_runtime.adapters.s3 import S3Adapter
+from qa_runtime.adapters.factories import TransportFactory
 from qa_runtime.adapters.tls import ConfiguredTlsProvider
 from qa_runtime.codecs.catalog import load_codecs
 from qa_runtime.compiler import CatalogCompiler, HandlerRegistry
 from qa_runtime.engine import QaRuntime
-from qa_runtime.handlers.database import DatabaseOperationHandler
-from qa_runtime.handlers.http import HttpOperationHandler
-from qa_runtime.handlers.kafka import KafkaConsumeOperationHandler, KafkaPublishOperationHandler
-from qa_runtime.handlers.kafka_offsets import KafkaOffsetsOperationHandler
-from qa_runtime.handlers.kubernetes import KubernetesOperationHandler
-from qa_runtime.handlers.s3 import S3OperationHandler
 from qa_runtime.lifecycle import drain
 from qa_runtime.models import Profile
 from qa_runtime.ports.credentials import CredentialSource
@@ -134,7 +124,7 @@ async def build_runtime(
     may validate local trust material. Each build has its own redactor and components;
     callers must also provide credentials and plugin factories with suitable isolation.
 
-    Ownership of an injected HTTP port transfers to this build attempt. On success,
+    Ownership of each injected port transfers to this build attempt. On success,
     the caller owns the returned runtime and must call aclose(). On failure, returned
     product resources and the port are closed with a shielded timeout per resource.
     A factory that raises before returning components owns its partial allocations.
@@ -167,50 +157,62 @@ async def build_runtime(
             components.tls_provider = ConfiguredTlsProvider()
         resources.extend(components.handlers)
         resources.extend(components.auth_providers.values())
-        if http_port is None:
-            http_port = HttpxAdapter(
-                tls_provider=components.tls_provider,
-                preserve_response_decimals=scoped.http_response_decimals,
+        kinds = {operation.kind for operation in selected}
+        factory = TransportFactory(scoped, credentials, redactor, components.tls_provider)
+        standard = []
+        if "http" in kinds:
+            from qa_runtime.handlers.http import HttpOperationHandler
+
+            http = own(http_port if http_port is not None else factory.http())
+            standard.append(
+                HttpOperationHandler(
+                    http,
+                    auth_providers=components.auth_providers,
+                    credentials=credentials,
+                    tls_provider=components.tls_provider,
+                    redactor=redactor,
+                )
             )
-        http = own(http_port)
-        if database_port is None:
-            database_port = AsyncpgAdapter(
-                scoped.databases, credentials, redactor, tls_provider=components.tls_provider
-            )
-        database = own(database_port)
-        if kafka_port is None:
-            kafka_port = AioKafkaAdapter(scoped.kafka, credentials, redactor, tls_provider=components.tls_provider)
-        kafka = own(kafka_port)
-        if s3_port is None:
-            s3_port = S3Adapter(scoped.s3, credentials, tls_provider=components.tls_provider, redactor=redactor)
-        s3 = own(s3_port)
-        if kubernetes_port is None:
-            kubernetes_port = KubectlAdapter(scoped.kubernetes)
-        kubernetes = own(kubernetes_port)
-        http_handler = HttpOperationHandler(
-            http,
-            auth_providers=components.auth_providers,
-            credentials=credentials,
-            tls_provider=components.tls_provider,
-            redactor=redactor,
-        )
-        handlers = HandlerRegistry(
-            [
-                http_handler,
+        if "db-query" in kinds:
+            from qa_runtime.handlers.database import DatabaseOperationHandler
+
+            database = own(database_port if database_port is not None else factory.database())
+            standard.append(
                 DatabaseOperationHandler(
                     database, scoped.databases, tls_provider=components.tls_provider, value_decoders=codecs.decoders
-                ),
-                KafkaConsumeOperationHandler(
-                    kafka, scoped.kafka, tls_provider=components.tls_provider, value_decoders=codecs.decoders
-                ),
-                KafkaPublishOperationHandler(
-                    kafka, scoped.kafka, tls_provider=components.tls_provider, value_encoders=codecs.encoders
-                ),
-                KafkaOffsetsOperationHandler(kafka, scoped.kafka, tls_provider=components.tls_provider),
-                S3OperationHandler(s3, redactor=redactor, tls_provider=components.tls_provider),
-                KubernetesOperationHandler(kubernetes, redactor=redactor),
-                *components.handlers,
-            ]
+                )
+            )
+        if kinds & {"kafka-consume", "kafka-publish", "kafka-offsets"}:
+            from qa_runtime.handlers.kafka import KafkaConsumeOperationHandler, KafkaPublishOperationHandler
+            from qa_runtime.handlers.kafka_offsets import KafkaOffsetsOperationHandler
+
+            kafka = own(kafka_port if kafka_port is not None else factory.kafka())
+            if "kafka-consume" in kinds:
+                standard.append(
+                    KafkaConsumeOperationHandler(
+                        kafka, scoped.kafka, tls_provider=components.tls_provider, value_decoders=codecs.decoders
+                    )
+                )
+            if "kafka-publish" in kinds:
+                standard.append(
+                    KafkaPublishOperationHandler(
+                        kafka, scoped.kafka, tls_provider=components.tls_provider, value_encoders=codecs.encoders
+                    )
+                )
+            if "kafka-offsets" in kinds:
+                standard.append(KafkaOffsetsOperationHandler(kafka, scoped.kafka, tls_provider=components.tls_provider))
+        if "s3" in kinds:
+            from qa_runtime.handlers.s3 import S3OperationHandler
+
+            s3 = own(s3_port if s3_port is not None else factory.s3())
+            standard.append(S3OperationHandler(s3, tls_provider=components.tls_provider, redactor=redactor))
+        if "kubernetes" in kinds:
+            from qa_runtime.handlers.kubernetes import KubernetesOperationHandler
+
+            kubernetes = own(kubernetes_port if kubernetes_port is not None else factory.kubernetes())
+            standard.append(KubernetesOperationHandler(kubernetes, redactor=redactor))
+        handlers = HandlerRegistry(
+            [*standard, *components.handlers], reserved=STANDARD_RESOURCE_BINDINGS.keys() - kinds
         )
         catalog = CatalogCompiler().compile(registry, scoped, handlers, operation_ids=operation_ids)
         return QaRuntime(catalog, redactor=redactor, resources=resources)

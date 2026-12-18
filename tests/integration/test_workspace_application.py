@@ -247,7 +247,7 @@ async def test_workspace_evidence_precedes_credential_substitution(tmp_path, mon
             pending.append(app.sessions.evidence(context.session_id, detail=True)["attempts"][-1])
             return await super().execute(plan, params, context)
 
-    monkeypatch.setattr("qa_runtime.bootstrap.HttpOperationHandler", Handler)
+    monkeypatch.setattr("qa_runtime.handlers.http.HttpOperationHandler", Handler)
     port = RecordingPort()
     app = WorkspaceApplication(
         Workspace.load(tmp_path),

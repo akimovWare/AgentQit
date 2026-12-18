@@ -13,7 +13,7 @@ from qa_runtime.registry import OperationRegistry
 
 
 class HandlerRegistry:
-    def __init__(self, handlers: Iterable[OperationHandler]) -> None:
+    def __init__(self, handlers: Iterable[OperationHandler], *, reserved: set[str] | None = None) -> None:
         registered: dict[str, OperationHandler] = {}
         for handler in handlers:
             kind = handler.kind.strip().lower()
@@ -24,7 +24,8 @@ class HandlerRegistry:
                     "operation handler kind must not be empty",
                     source="compiler",
                 )
-            if kind in registered:
+            # Built-in names stay reserved even when a different operation is selected.
+            if kind in registered or (reserved is not None and kind in reserved):
                 raise RuntimeFailure(
                     ExitCode.INVALID_INPUT,
                     "DUPLICATE_HANDLER",

@@ -10,8 +10,6 @@ from typing import Any, Literal
 from urllib.parse import unquote_plus
 from xml.etree.ElementTree import Element, ParseError
 
-from defusedxml import ElementTree
-from defusedxml.common import DefusedXmlException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from qa_runtime.contracts import ExitCode
@@ -351,6 +349,9 @@ class S3OperationHandler:
 
     @staticmethod
     def _xml(body: bytes) -> Element:
+        from defusedxml import ElementTree
+        from defusedxml.common import DefusedXmlException
+
         try:
             root = ElementTree.fromstring(body, forbid_dtd=True, forbid_entities=True, forbid_external=True)
         except (ParseError, DefusedXmlException, ValueError) as error:

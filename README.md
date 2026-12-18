@@ -56,8 +56,13 @@ qa browser install --headless-only
 qa workspace init --directory ./my-qa --name sample
 ```
 
-For backend-only use, omit `[browser]` and browser provisioning. Choose a new
-directory for `workspace init`; it creates sample YAML for the next step.
+The published 0.1.x series includes all backend SDKs. Omit `[browser]` and
+browser provisioning for backend-only use. Choose a new workspace directory.
+
+Git builds prepare a smaller default for the next minor series. Use
+`[postgres,kafka,s3,protobuf]` for the previous backend set or `[full]` to
+also include Playwright. See [install and upgrade guidance](docs/distribution.md#choose-dependencies-for-a-source-build)
+before changing the version constraint. Browser binary installation remains explicit.
 
 ### 2. Give your agent the setup guide
 

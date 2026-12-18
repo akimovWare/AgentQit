@@ -27,6 +27,18 @@ support matrix. See [verification](verification.md).
 Profile filenames are user choices. `qa.yaml` and the generated `profile.yaml` use
 the same schema. Credentials remain in their explicitly selected external source.
 
+## Backend dependency transition
+
+The smaller default is prepared in Git for the next minor series. Published
+0.1.x installations retain the previous dependency set. The existing index
+range `>=0.1,<0.2` keeps upgrades on that series. Keep this constraint until
+you have selected the [required extras](distribution.md#choose-dependencies-for-a-source-build).
+For locally built wheels, `[postgres,kafka,s3,protobuf]` restores all previous
+backend SDKs and `[full]` also includes Playwright. Browser binaries remain
+separate. Use a clean environment to test one offline plan per transport.
+No YAML, plugin API or result schema migration is required. To roll back,
+restore the tested runtime and plugin pins and restart the host.
+
 ## Package versions
 
 Use PEP 440 versions: for example `0.1.0`, `0.1.1`, and `0.2.0rc1`.

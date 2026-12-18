@@ -215,8 +215,16 @@ async def test_default_adapter_creation_failure_closes_returned_product_resource
     def factory(profile, credentials, redactor):
         return ProductComponents(handlers=[handler])
 
-    monkeypatch.setattr("qa_runtime.bootstrap.HttpxAdapter", failed_adapter)
+    monkeypatch.setattr("qa_runtime.adapters.httpx.HttpxAdapter", failed_adapter)
     with pytest.raises(ValueError, match="adapter allocation failed"):
         await build_runtime(_plugin(factory), _profile(), _registry(), UnusedCredentials())
 
     assert handler.close_count == 1
+
+
+async def test_unselected_standard_handler_names_remain_reserved():
+    handler = FakeHandler(kind=" DB-Query ")
+    product = _plugin(lambda *_: ProductComponents(handlers=[handler]))
+    with pytest.raises(RuntimeFailure) as raised:
+        await build_runtime(product, _profile(), _registry(), UnusedCredentials(), operation_ids=("sample.read",))
+    assert raised.value.code == "DUPLICATE_HANDLER" and handler.close_count == 1
