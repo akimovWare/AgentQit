@@ -32,7 +32,7 @@ class Outcome:
         return self.defective and self.result == "verified_FAIL"
 
 
-async def run_trial(trace: Trace, defective: bool, model) -> Outcome:
+async def run_trial(trace: Trace, defective: bool, model, *, client_factory=TracedClient) -> Outcome:
     claim = None
     result = "infrastructure_error"
     try:
@@ -40,12 +40,13 @@ async def run_trial(trace: Trace, defective: bool, model) -> Outcome:
             asyncio.timeout_at(asyncio.get_running_loop().time() + trace.deadline_seconds),
             fixture(defective, trace.task) as (raw, origin),
         ):
-            client = TracedClient(raw, trace)
+            client = client_factory(raw, trace)
             _, opened = await call(client, "open_session", browser=trace.task == "ui")
             sid = opened["session_id"]
             try:
                 try:
                     claim = await model.run(trace, channel(client, sid, origin, trace.task))
+                    trace.verdict = claim.verdict if claim else None
                 except (TimeoutError, MissingEvidence):
                     claim = None
                 page = await evidence(client, sid)

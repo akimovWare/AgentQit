@@ -111,3 +111,101 @@ in one consistent unit when known. Omit unknown fields. Each trial allows
 up to 32 decisions. API tasks require the steps in the public task order.
 The runner owns operation inputs and enforces the action restrictions.
 The loopback bridge is optional and CI uses scripted controls only.
+
+## Comparing team policies
+
+Use the same browser setup as above. Run the full matrix locally.
+
+```sh
+uv run python -m tools.orders_lab.teams --seed 17 --target 1 \
+  --calls 160 --tools 95 --tokens 100000 --seconds 120
+```
+
+The runner shuffles the same three pairs once per arm using the given
+seed. Each assignment gets fresh in-memory Orders state, its own MCP
+session and, for UI work, its own browser session. IDs and elapsed times
+vary. Only synthetic inputs are supported. Use `--arm` and `--regime`
+to select a single row.
+
+| Arm | Allocation |
+| --- | --- |
+| `single` | One generalist processes the shuffled batch in order. |
+| `independent` | Three workers each receive the entire batch independently. |
+| `static` | Three workers take every third case from different starting positions. |
+| `coordinated` | A coordinator assigns three queues using public requirements. The scripted coordinator weights browser work three times as heavily as API work. |
+
+The `budget` regime shares all three limits across the team. Every model
+decision, coordinator proposal, MCP call, rejected request, retry and
+journal judgment costs one call. MCP calls and the judge also consume
+tool credit. Opening reserves credit for closing. Exhaustion stops further
+admissions. A decision reserves up to `--per-request` tokens (default
+1024). The bridge must enforce the supplied limit across input and output
+and disable hidden retries. Workers wait for outstanding
+reservations when the available balance reaches zero. Known unused credit
+returns to the team.
+Missing usage consumes the reservation and leaves reported usage null.
+A bridge reporting excess usage stops the batch with `bridge_overrun`.
+The runner cannot undo work inside a misconfigured bridge. Scripted
+decisions cost zero tokens.
+
+The `deadline` regime uses a common wall-clock limit including planning,
+queueing and verification. It measures spending without the three aggregate
+caps. The request ceiling and the following safety limits apply in both
+regimes. Up to `--parallel` assignments (default three) can hold a slot.
+A single writer owns the entire case including both orders. Contenders
+wait until cleanup completes. A lease starts on acquisition and lasts
+at most `--lease` seconds (default 60). Timed-out work cannot earn credit.
+Cleanup can finish after the cutoff. No mutation is retried. A lost write
+response fences further writes in that session. When time and budget
+permit, the runner reads the list once to check for a visible effect. A
+missing response remains inconclusive even when the effect is visible.
+
+### Reading results
+
+Each row reports completed and incomplete work. Coverage divides distinct
+cases with journal-verified outcomes by six. Recall divides distinct
+verified defects by three. Only proofs of the same requirement on the same
+seeded case collapse together. Every clean FAIL claim is a false alarm.
+Repeated attempts that reach execution count as duplicate work. Queue time
+sums the intervals from allocation to lease acquisition for started
+assignments, including time behind earlier work in a worker's queue.
+Coordination calls, tokens and cost are included in the corresponding
+totals. Time to target runs from batch start to the first time verified
+recall reaches `--target`. A miss keeps `target_reached` false and
+`target_seconds` null. Keep missed targets in comparisons. Repeat with
+multiple seeds before drawing timing conclusions.
+
+For example, one local scripted run with the settings above produced these
+counts. Polling and concurrent scheduling can change the exact totals.
+
+| Arm | Budget calls | Budget findings | Deadline calls | Deadline findings | Deadline repeats |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Single | 126 | 3 | 126 | 3 | 0 |
+| Independent | 160 | 2 | 378 | 3 | 12 |
+| Static | 126 | 3 | 126 | 3 | 0 |
+| Coordinated | 127 | 3 | 127 | 3 | 0 |
+
+### Pinned local roles
+
+Both roles default to the scripted control. Reuse the same endpoints,
+model revisions, settings, seed and checkout to compare local bridges.
+
+```sh
+for arm in single independent static coordinated
+do
+  uv run python -m tools.orders_lab.teams --seed 17 --arm "$arm" \
+    --worker-endpoint http://127.0.0.1:8080/decide --worker-revision local-v1 \
+    --coordinator-endpoint http://127.0.0.1:8080/allocate --coordinator-revision local-v1
+done
+```
+
+The worker receives the decision protocol above with `token_limit` and
+role `generalist` or `worker-0` through `worker-2`. Only the coordinated
+arm calls the coordinator. It receives `revision`, `seed`, `token_limit`,
+`prompt`, `role`, `workers`, a zero-based `attempt` and public `tasks` in
+shuffled order. Return three queues that cover each index exactly once,
+for example `{"queues":[[0,3],[1,4],[2,5]],"tokens":50,"cost":0.001}`.
+One invalid proposal allows one charged retry. The coordinator cannot
+change resource limits or call tools. Keep the local configuration and
+revision pins with the experiment. Only aggregate counters and numeric
+settings appear in the output.

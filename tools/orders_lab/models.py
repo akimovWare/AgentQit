@@ -76,7 +76,7 @@ class Endpoint:
         history = []
         choices = ["discover", "plan", *dict.fromkeys(STEPS[trace.task])]
         for _ in range(32):
-            with trace.record("model", "choose") as event:
+            async with trace.decision("choose") as event:
                 decision = Decision.model_validate(
                     await self.request(
                         {
@@ -86,6 +86,7 @@ class Endpoint:
                             "seed": trace.seed,
                             "prompt": trace.prompt,
                             "role": trace.agent,
+                            **({"token_limit": event.token_limit} if event.token_limit is not None else {}),
                         }
                     )
                 )
