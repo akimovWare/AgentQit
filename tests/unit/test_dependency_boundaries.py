@@ -1,32 +1,56 @@
 from __future__ import annotations
 
 import ast
+from graphlib import TopologicalSorter
+from importlib.util import resolve_name
 from pathlib import Path
 
 from qa_runtime.security import SecretRedactor
 
-ROOT = Path(__file__).parents[2]
+SOURCE = Path(__file__).parents[2] / "src"
 
 
-def imports(package: str) -> set[str]:
-    result = set()
-    for path in (ROOT / "src" / package).rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Import):
-                result.update(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                result.add(node.module)
-    return result
+def imported_modules(text: str, package: str) -> set[str]:
+    names = set()
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            module = resolve_name("." * node.level + (node.module or ""), package)
+            names.add(module)
+            # "from qa_cli import app" and "from . import app" can both import a module.
+            names.update(f"{module}.{alias.name}" for alias in node.names)
+    return names
 
 
-def test_core_does_not_import_interfaces_or_products():
-    assert not any(
-        name.split(".")[0] in {"qa_cli", "qa_mcp"} or name.startswith("qa_product_") for name in imports("qa_runtime")
-    )
+def dependencies():
+    for path in SOURCE.rglob("*.py"):
+        module = ".".join(path.relative_to(SOURCE).with_suffix("").parts).removesuffix(".__init__")
+        package = ".".join(path.parent.relative_to(SOURCE).parts)
+        yield module, imported_modules(path.read_text(), package)
 
 
-def test_cli_does_not_import_any_specific_product():
-    assert not any(name.startswith("qa_product_") for name in imports("qa_cli"))
+def test_import_scan_catches_nested_and_relative_entry_point_references():
+    for statement in ("from . import app", "from qa_cli import app", "from .app import _helper", "import qa_cli.app"):
+        assert "qa_cli.app" in imported_modules(f"def execute():\n    {statement}", "qa_cli")
+
+
+def test_runtime_and_interface_import_boundaries():
+    for module, imports in dependencies():
+        roots = {name.split(".")[0] for name in imports}
+        assert not any(root.startswith("qa_product_") for root in roots), module
+        if module.split(".")[0] == "qa_runtime":
+            assert not roots & {"qa_cli", "qa_mcp"}, module
+        if module.split(".")[0] == "qa_mcp":
+            assert "qa_cli" not in roots, module
+        assert "qa_cli.app" not in imports, module
+
+
+def test_internal_import_graph_is_acyclic():
+    modules = dict(dependencies())
+    graph = {name: imports & modules.keys() for name, imports in modules.items()}
+    # prepare() raises CycleError with the path, including imports inside functions.
+    TopologicalSorter(graph).prepare()
 
 
 def test_generic_auth_token_keys_are_redacted_recursively():

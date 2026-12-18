@@ -27,6 +27,22 @@ flowchart TD
 | Session owner | Browser contexts, expiry, quotas, artifacts, task journal |
 | Caller | Requirements, authorized scope, check selection, business conclusions |
 
+## CLI command registration
+
+`qa_cli.app:main` assembles the Typer tree. Registry, configuration, product,
+authentication, run, workspace and browser groups own their command declarations.
+Guide and invocation modules register the existing top-level commands. The MCP
+launcher imports its server only when called.
+
+Product and workspace commands use `qa_cli.inputs` for parameters, JSON files
+and stdin. Product `qa plan` and `qa invoke` also accept checkpoint files through
+`--after-cursor`. Product discovery uses
+`qa_cli.selection` for the product, registry and profile scope. `qa_cli.guides`
+builds task guidance and invocation templates. `qa_cli.execution` composes product
+credentials and delegates plans, invocations and checkpoints to the shared
+runtime. Command modules use `qa_cli.results` to render an envelope and propagate
+its exit code. The command groups do not import the entry point.
+
 ## Execution
 
 `CatalogCompiler` validates inputs, configuration, resource references, and bindings

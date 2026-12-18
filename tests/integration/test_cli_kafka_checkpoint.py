@@ -124,13 +124,13 @@ operations:
         assert product == "fake-product"
         return plugin
 
-    monkeypatch.setattr("qa_cli.app.product_plugin_for", selected_plugin)
-    monkeypatch.setattr("qa_cli.app._credential_source", lambda _, **kwargs: NoCredentials())
+    monkeypatch.setattr("qa_runtime.plugins.product_plugin_for", selected_plugin)
+    monkeypatch.setattr("qa_cli.execution._credential_source", lambda _, **kwargs: NoCredentials())
 
     async def build_with_fake_kafka(*args, **kwargs):
         return await build_runtime(*args, kafka_port=kafka, **kwargs)
 
-    monkeypatch.setattr("qa_cli.app.build_runtime", build_with_fake_kafka)
+    monkeypatch.setattr("qa_cli.execution.build_runtime", build_with_fake_kafka)
     scope = [
         "--product",
         "fake-product",

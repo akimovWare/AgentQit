@@ -84,10 +84,10 @@ def configured(tmp_path, monkeypatch):
         ),
         setup=ProductSetup(profile, auth={"test": AuthSetup(credential_refs=("sample/read-token",))}),
     )
-    monkeypatch.setattr("qa_cli.app.product_plugin_for", lambda _: plugin)
-    monkeypatch.setattr("qa_cli.app.select_product", lambda _: "sample")
+    monkeypatch.setattr("qa_runtime.plugins.product_plugin_for", lambda _: plugin)
+    monkeypatch.setattr("qa_runtime.plugins.select_product", lambda _: "sample")
     monkeypatch.setattr(
-        "qa_cli.app._credential_source", lambda *a, **k: pytest.fail("unexpected credential provider fallback")
+        "qa_cli.execution._credential_source", lambda *a, **k: pytest.fail("unexpected credential provider fallback")
     )
     monkeypatch.setenv("QA_CLI_PROFILES_DIR", str(tmp_path))
     monkeypatch.setenv("QA_CLI_VAULT_EXECUTABLE", str(vault))
@@ -138,7 +138,7 @@ def test_explicit_helper_and_vault_are_conflicting(configured, monkeypatch):
 
 
 def test_auth_login_is_independent_of_installed_products_and_has_one_result(configured, monkeypatch):
-    monkeypatch.setattr("qa_cli.app.product_plugin_for", lambda _: pytest.fail("login needs only profile"))
+    monkeypatch.setattr("qa_runtime.plugins.product_plugin_for", lambda _: pytest.fail("login needs only profile"))
     code, result = call("auth", "login")
     assert code == 0, result
     assert result["result"] == {

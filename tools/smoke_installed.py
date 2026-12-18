@@ -15,7 +15,49 @@ import anyio
 from mcp import Client, StdioServerParameters
 
 
-async def command(*args, subprocess_check: bool = False) -> dict:
+def check_cli_surface(app, read_help) -> int:
+    """Observe the command tree and representative --help text without terminal decoration."""
+    from rich.text import Text
+    from typer.main import get_command
+
+    commands = {}
+
+    def visit(command, path):
+        with command.context_class(command, info_name=command.name) as context:
+            params = command.get_params(context)
+            commands[path] = [name for param in params for name in [*param.opts, *param.secondary_opts]]
+        for name, child in getattr(command, "commands", {}).items():
+            visit(child, f"{path} {name}")
+
+    visit(get_command(app), "qa")
+    baseline = Path(__file__).resolve().parents[1] / "tests/fixtures/compatibility/cli-v1.json"
+    expected = json.loads(baseline.read_text())
+    assert commands == expected["commands"], "Command names, arguments or options differ from cli-v1.json"
+    for path, lines in expected["help"].items():
+        text = Text.from_ansi(read_help([*path.split()[1:], "--help"])).plain
+        # Rich can wrap descriptions at different widths in CI and interactive shells.
+        content = " ".join(line.strip(" │") for line in text.splitlines() if not line.lstrip().startswith(("╭", "╰")))
+        assert " ".join(content.split()) == " ".join(lines), f"Unexpected help for {path}"
+    return len(commands)
+
+
+def installed_cli_surface() -> int:
+    from qa_cli.app import app
+
+    executable = Path(sys.executable).with_name("qa")
+    env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "120"}
+    for name in ("PYTHONHOME", "PYTHONPATH", "FORCE_COLOR", "TERMINAL_WIDTH"):
+        env.pop(name, None)
+
+    def read_help(args):
+        result = subprocess.run([executable, *args], text=True, capture_output=True, check=True, timeout=180, env=env)
+        assert not result.stderr, result.stderr
+        return result.stdout
+
+    return check_cli_surface(app, read_help)
+
+
+async def command(*args, subprocess_check: bool = False, expected_error: tuple[int, str] | None = None) -> dict:
     def invoke():
         if subprocess_check:
             env = {key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "PYTHONHOME"}}
@@ -27,19 +69,22 @@ async def command(*args, subprocess_check: bool = False) -> dict:
                 timeout=180,
                 env=env,
             )
-            return completed.returncode, completed.stdout
+            return completed.returncode, completed.stdout, completed.stderr
         from typer.testing import CliRunner
 
         from qa_cli.app import app
 
         completed = CliRunner().invoke(app, list(args), color=False)
-        return completed.exit_code, completed.stdout
+        return completed.exit_code, completed.stdout, completed.stderr
 
-    code, stdout = await anyio.to_thread.run_sync(invoke)
-    if code:
-        raise AssertionError(f"Installed command failed: {args[0]}")
+    code, stdout, stderr = await anyio.to_thread.run_sync(invoke)
+    assert not stderr and len(stdout.splitlines()) == 1, (args[0], code)
     payload = json.loads(stdout)
-    assert len(stdout.splitlines()) == 1 and payload["exit_code"] == 0
+    assert payload["schema_version"] == "1.0" and payload["exit_code"] == code
+    if expected_error is not None:
+        assert (code, payload["error"]["code"]) == expected_error
+        return payload["error"]
+    assert code == 0, (args[0], code)
     return payload["result"]
 
 
@@ -59,6 +104,7 @@ async def verify(output: Path, *, with_example: bool, browser: bool) -> dict:
     assert all(Path(value).is_relative_to(Path(sys.prefix).resolve()) for value in origins.values())
     output.mkdir(parents=True, exist_ok=False)
     summary = {"installed_origins": origins, "source_fallback": False}
+    summary["cli_paths"] = await anyio.to_thread.run_sync(installed_cli_surface)
     expected_version = f"AgentQit {version('agentqit')}"
     for executable in ["qa", "agentqit-mcp"]:
         result = await anyio.to_thread.run_sync(
@@ -76,6 +122,10 @@ async def verify(output: Path, *, with_example: bool, browser: bool) -> dict:
     assert "properties" in (await command("registry", "schema"))["schema"]
     expected = ["orders"] if with_example else []
     assert (await command("product", "list"))["products"] == expected
+    await command(
+        "invoke", "fixture", "--input-json", "{", subprocess_check=True, expected_error=(2, "INVALID_INPUT_JSON")
+    )
+    await command("invoke", "fixture", "--param", "a=1", "-p", "a=2", expected_error=(2, "DUPLICATE_PARAM"))
     plain = output / "plain"
     await command("workspace", "init", "--directory", str(plain), "--name", "installed")
     assert (await command("workspace", "plan", "items.list", "--workspace", str(plain), subprocess_check=True))[
@@ -118,6 +168,21 @@ async def verify(output: Path, *, with_example: bool, browser: bool) -> dict:
         assert example["order_id"] == {"type": "string", "format": "uuid", "required": True}
         assert example["plan"]["network_checked"] is False
         summary["python_orders"] = example["operation"]
+        # Verify product CLI inputs and denied dispatch with the installed catalog, offline.
+        (output / "qa.yaml").write_text(
+            "environment: qa\nservices:\n  orders:\n    baseUrl: https://orders.example.invalid\n"
+        )
+        scope = ["--product", "orders", "--profile", "qa", "--profiles-dir", str(output)]
+        fields = {"title": "Sample", "idempotency-key": "fixture"}
+        inputs = output / "inputs.json"
+        inputs.write_text(json.dumps(fields))
+        args = ["orders.create", *scope, "--input-file", str(inputs)]
+        assert (await command("plan", *args))["input"] == fields
+        await command("invoke", *args, expected_error=(7, "MUTATION_BLOCKED"))
+        journal = ["--run-dir", str(output / "journal")]
+        await command("run", "init", *scope, *journal)
+        assert (await command("run", "show", *journal))["attempts"] == []
+        summary["offline_product_cli"] = True
     if browser:
         assert with_example
         from qa_product_orders.demo import create_server

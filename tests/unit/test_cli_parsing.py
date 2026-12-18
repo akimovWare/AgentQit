@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import runpy
+from pathlib import Path
 
 import pytest
 from rich.text import Text
@@ -83,3 +85,17 @@ def test_explicit_help_stays_human_even_with_invalid_output_environment(colored:
     help_text = Text.from_ansi(result.stdout).plain
     assert "Usage:" in help_text
     assert "--input-json" in help_text
+
+
+def test_registered_commands_and_rendered_help_match_the_installed_baseline():
+    root = Path(__file__).resolve().parents[2]
+    check_surface = runpy.run_path(str(root / "tools/smoke_installed.py"))["check_cli_surface"]
+
+    def read_help(args):
+        result = CliRunner().invoke(
+            app, args, prog_name="qa", env={"NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "120", "FORCE_COLOR": None}
+        )
+        assert result.exit_code == 0 and not result.stderr
+        return result.stdout
+
+    check_surface(app, read_help)

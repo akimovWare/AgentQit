@@ -1,6 +1,6 @@
 import pytest
 
-from qa_cli.app import _loaded_evidence_scope
+from qa_cli.selection import loaded_evidence_scope
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.evidence import EvidenceScope, RunStore, content_digest
 from qa_runtime.models import Profile, RegistryDocument
@@ -40,7 +40,7 @@ def test_manifest_digest_matches_profile_without_credentials(tmp_path):
     store = RunStore(tmp_path / "sample-run")
     manifest = store.initialize(saved_scope)
 
-    current_scope = _loaded_evidence_scope("sample", "qa", profile, _registry())
+    current_scope = loaded_evidence_scope("sample", "qa", profile, _registry())
 
     assert current_scope == saved_scope
     assert store.initialize(current_scope) == manifest
@@ -56,14 +56,14 @@ def test_vault_binding_changes_require_a_new_evidence_scope(tmp_path):
             },
         }
     )
-    scope = _loaded_evidence_scope("sample", "qa", profile, _registry())
+    scope = loaded_evidence_scope("sample", "qa", profile, _registry())
     assert scope.profile_digest == content_digest(profile.model_dump(mode="json", by_alias=True))
     store = RunStore(tmp_path / "vault-run")
     store.initialize(scope)
     changed_profile = profile.model_copy(deep=True)
     changed_profile.credentials.bindings["sample/password"].field = "rotated-password"
 
-    changed_scope = _loaded_evidence_scope("sample", "qa", changed_profile, _registry())
+    changed_scope = loaded_evidence_scope("sample", "qa", changed_profile, _registry())
 
     assert changed_scope.profile_digest != scope.profile_digest
     with pytest.raises(RuntimeFailure) as raised:
