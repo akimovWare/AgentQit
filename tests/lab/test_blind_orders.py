@@ -150,3 +150,53 @@ async def test_fresh_blind_pair():
     assert await runner.trial(False, candidate) == "verified_PASS"
     assert await runner.trial(True, candidate) == "verified_FAIL"
     assert len(set(tasks)) == 1 and len(set(identities)) == 2
+
+
+@pytest.mark.anyio
+async def test_eventual_api_refresh_repeats_reads_only():
+    identity = str(uuid4())
+    actions = []
+
+    async def act(action):
+        actions.append(action)
+        complete = actions.count("get") >= 3
+        status = "CANCELLED" if complete else "CREATED"
+        if action == "view":
+            return str(len(actions)), f"{identity} {status}" + (" Cancellation request completed." if complete else "")
+        return str(len(actions)), {"id": identity, "status": status}
+
+    result = await scripted("", act)
+    assert result == Claim("PASS", ("1", "2", "4", "5", "7", "8"))
+    assert actions.count("cancel") == actions.count("create") == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.browser
+@pytest.mark.skipif(os.environ.get("AGENTQIT_BROWSER_TESTS") != "1", reason="Requires provisioned Chromium")
+@pytest.mark.parametrize(
+    "error,expected",
+    [
+        (TimeoutError, "missing_evidence"),
+        (MissingEvidence, "missing_evidence"),
+        (InfrastructureError, "infrastructure_error"),
+    ],
+)
+async def test_candidate_outcome_across_mcp_context(error, expected):
+    async def incomplete(task, act):
+        raise error
+
+    assert await runner.trial(False, incomplete) == expected
+
+
+@pytest.mark.anyio
+async def test_long_poll_evidence_spans_pages(monkeypatch):
+    async def read(client, name, *, session_id, limit, detail, offset=0):
+        return "ref", {
+            "session_id": session_id,
+            "total": 130,
+            "attempts": list(range(offset, min(offset + limit, 130))),
+        }
+
+    monkeypatch.setattr(runner, "call", read)
+    page = await runner.evidence(None, "local")
+    assert page["attempts"] == list(range(130))

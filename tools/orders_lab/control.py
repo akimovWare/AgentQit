@@ -39,8 +39,13 @@ async def scripted(task, act):
     if initial != body or status != "CREATED" or initial["status"] != status:
         return None
     click, _ = await act("cancel")
-    final, updated = await act("get")
+    async with asyncio.timeout(10):
+        while True:
+            final, updated = await act("get")
+            if updated["id"] != identity:
+                return None
+            if updated["status"] == "CANCELLED":
+                break
+            await asyncio.sleep(0.1)
     ref, status = await wait_for_row(act, identity, after=True)
-    if updated["id"] != identity or updated["status"] != "CANCELLED":
-        return None
     return Claim("PASS" if status == "CANCELLED" else "FAIL", (created, before, view, click, final, ref))

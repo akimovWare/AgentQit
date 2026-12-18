@@ -27,7 +27,7 @@ The scripted control gets a fixed requirement and five allowed actions.
 `view` returns visible text and `cancel` clicks the observed order button.
 Each response includes
 a run reference. Only reads can repeat. The control polls for up to ten
-seconds per refresh within a 90-second trial deadline.
+seconds each for the API transition and UI refresh within a 90-second trial deadline.
 
 The private runner reads the task journal directly through MCP. It checks
 six distinct ordered run IDs for creation, the initial API and UI, the click

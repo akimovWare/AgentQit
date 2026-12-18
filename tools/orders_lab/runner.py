@@ -106,6 +106,22 @@ def actions(client, origin, session):
     return act
 
 
+async def evidence(client, sid):
+    _, page = await call(client, "read_evidence", session_id=sid, detail=True, limit=100)
+    while len(page["attempts"]) < page["total"]:
+        offset = len(page["attempts"])
+        _, more = await call(client, "read_evidence", session_id=sid, detail=True, limit=100, offset=offset)
+        if (
+            more["session_id"] != sid
+            or more["total"] != page["total"]
+            or not more["attempts"]
+            or more.get("oversized_attempts")
+        ):
+            raise MissingEvidence
+        page["attempts"].extend(more["attempts"])
+    return page
+
+
 async def trial(defect: bool, candidate=scripted) -> str:
     try:
         async with asyncio.timeout(90), fixture(defect) as (client, origin):
@@ -113,8 +129,11 @@ async def trial(defect: bool, candidate=scripted) -> str:
             sid = opened["session_id"]
             try:
                 claim = await candidate(TASK, actions(client, origin, sid))
-                _, page = await call(client, "read_evidence", session_id=sid, detail=True, limit=100)
+                page = await evidence(client, sid)
                 return score(journal_facts(page, sid), claim)
+            except (MissingEvidence, TimeoutError):
+                # Classify before MCP's task group wraps the exception on exit.
+                return "missing_evidence"
             finally:
                 await call(client, "close_session", session_id=sid)
     except (MissingEvidence, TimeoutError):
