@@ -11,7 +11,9 @@ import yaml
 
 from qa_runtime.adapters.httpx import HttpxAdapter
 from qa_runtime.application import WorkspaceApplication
+from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
+from qa_runtime.models import HttpResult
 from qa_runtime.onboarding import build_setup_plan
 from qa_runtime.workspace import Workspace
 
@@ -107,27 +109,118 @@ async def test_execution_auth_redaction_and_mutation_gate_share_the_runtime(tmp_
     assert (await app.invoke("orders.get", {"id": 3})).error.code == "APPLICATION_CLOSED"
 
 
-async def test_overall_budget_records_uncertain_write_and_closes_resources(tmp_path):
-    closed = []
+class RecordingPort:
+    def __init__(self):
+        self.calls = []
+        self.closed = 0
+        self.started = anyio.Event()
+        self.hang = self.timeout = False
 
-    class HangingPort:
-        async def send(self, request, context):
+    async def send(self, request, context):
+        self.calls.append((request, context))
+        self.started.set()
+        if self.hang:
             await anyio.sleep_forever()
+        if self.timeout:
+            raise RuntimeFailure(
+                ExitCode.ENVIRONMENT_UNAVAILABLE,
+                "HTTP_TIMEOUT",
+                "HTTP request timed out",
+                source="http",
+                retryable=True,
+            )
+        return HttpResult(status_code=201, body={"id": "order-example"})
 
-        async def aclose(self):
-            closed.append(True)
+    async def aclose(self):
+        self.closed += 1
 
+
+@pytest.fixture
+async def recorded_session(tmp_path):
+    port = RecordingPort()
     app = WorkspaceApplication(
-        workspace(tmp_path, timeout=0.02),
+        workspace(tmp_path),
         env={"ORDERS_TOKEN": "synthetic"},
-        http_factory=HangingPort,
+        http_factory=lambda: port,
         mutations_allowed=True,
     )
-    result = await app.invoke("orders.create", {}, allow_mutation=True)
-    assert result.status == "timeout"
+    try:
+        yield app, port, (await app.open_session()).result["session_id"]
+    finally:
+        await app.aclose()
+
+
+def assert_execution_identity(app, port, sid, result):
+    ((request, context),) = port.calls
+    (attempt,) = app.sessions.evidence(sid, detail=True)["attempts"]
+    saved = attempt["result"]
+    assert result.schema_version == saved["schema_version"] == "1.0"
+    assert context.session_id == sid and port.closed == 1
+    assert context.run_id == result.run_id == saved["run_id"]
+    assert context.environment == result.environment == saved["environment"] == "qa"
+    assert context.trace_id == result.correlation.trace_id == saved["correlation"]["trace_id"]
+    assert request.headers["traceparent"] == context.traceparent == result.correlation.traceparent
+    assert saved["correlation"]["traceparent"] == context.traceparent
+    assert saved["status"] == result.status and saved["exit_code"] == result.exit_code
+    assert saved["error"] == (result.error.model_dump(mode="json") if result.error else None)
+
+
+async def test_overall_budget_records_uncertain_write_and_closes_resources(recorded_session):
+    app, port, sid = recorded_session
+    app.workspace.manifest.limits.operation_timeout_seconds = 0.02
+    port.hang = True
+    result = await app.invoke("orders.create", {}, allow_mutation=True, session_id=sid)
+    assert result.status == "timeout" and result.exit_code == 4
+    assert result.error.code == "OPERATION_TIMEOUT"
     assert result.error.execution_outcome == "unknown"
     assert result.error.retry_advice == "read_state_first"
-    assert result.error.retryable is False and closed == [True]
+    assert result.error.retryable is False
+    assert_execution_identity(app, port, sid, result)
+
+
+async def test_handler_timeout_preserves_its_own_error_and_identity(recorded_session):
+    app, port, sid = recorded_session
+    port.timeout = True
+    result = await app.invoke("orders.create", {}, allow_mutation=True, session_id=sid)
+    assert result.status == "timeout" and result.error.code == "HTTP_TIMEOUT"
+    assert result.error.execution_outcome == "unknown" and not result.error.retryable
+    assert_execution_identity(app, port, sid, result)
+
+
+async def test_success_preserves_execution_identity(recorded_session):
+    app, port, sid = recorded_session
+    result = await app.invoke("orders.create", {}, allow_mutation=True, session_id=sid)
+    assert result.status == "success" and result.result["status_code"] == 201
+    assert_execution_identity(app, port, sid, result)
+
+
+async def test_mutation_rejected_before_dispatch_is_recorded_as_not_sent(recorded_session):
+    app, port, sid = recorded_session
+    result = await app.invoke("orders.create", {}, session_id=sid)
+    assert result.status == "blocked" and result.error.execution_outcome == "not_sent"
+    assert not port.calls and port.closed == 1
+    (attempt,) = app.sessions.evidence(sid, detail=True)["attempts"]
+    assert attempt["result"]["run_id"] == result.run_id
+    assert attempt["result"]["error"]["execution_outcome"] == "not_sent"
+
+
+async def test_external_cancellation_keeps_a_pending_attempt_and_releases_session(recorded_session):
+    app, port, sid = recorded_session
+    port.hang = True
+
+    async def invoke():
+        with pytest.raises(anyio.get_cancelled_exc_class()):
+            await app.invoke("orders.create", {}, allow_mutation=True, session_id=sid)
+
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(invoke)
+        with anyio.fail_after(5):
+            await port.started.wait()
+        tasks.cancel_scope.cancel()
+    assert len(port.calls) == port.closed == 1
+    (attempt,) = app.sessions.evidence(sid, detail=True)["attempts"]
+    assert attempt["result"] is None
+    assert (await app.close_session(sid)).exit_code == 0
 
 
 async def test_environment_source_missing_value_does_not_send_request(tmp_path):

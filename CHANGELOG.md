@@ -5,6 +5,8 @@
 - Keep evidence journals readable after oversized results. Report omitted detail,
   reject oversized pending input before dispatch, and identify older oversized
   files separately from readable attempts.
+- Preserve run ID, trace context and environment in workspace timeout results
+  and completed journal entries.
 
 ## 0.1.3 - 2026-11-24
 
