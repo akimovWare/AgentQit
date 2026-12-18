@@ -64,7 +64,7 @@ def environment(monkeypatch, tmp_path):
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     plugin = ProductPlugin(product_id="fake", registry_path=registry)
-    monkeypatch.setattr("qa_cli.app.product_plugin_for", lambda _: plugin)
+    monkeypatch.setattr("qa_runtime.plugins.product_plugin_for", lambda _: plugin)
     monkeypatch.setattr("qa_runtime.bootstrap.HttpxAdapter", lambda **kwargs: HttpxAdapter(client, **kwargs))
     monkeypatch.setenv("QA_CLI_PRODUCT", "fake")
     monkeypatch.setenv("QA_CLI_PROFILES_DIR", str(profiles))
@@ -74,7 +74,7 @@ def environment(monkeypatch, tmp_path):
 
 def invoke(*args, **kwargs):
     result = CliRunner().invoke(app, list(args), **kwargs)
-    assert result.stderr == ""
+    assert result.stderr == "" and len(result.stdout.splitlines()) == 1
     payload = json.loads(result.stdout)
     assert payload["exit_code"] == result.exit_code
     return result.exit_code, payload
@@ -162,6 +162,45 @@ def test_plan_validates_mutation_without_io_or_authorization(environment):
     invalid, error = invoke("plan", "create", "--param", "amount=-1")
     assert invalid == 2 and error["error"]["code"] == "INVALID_PARAM"
     assert environment["calls"] == []
+
+
+@pytest.mark.parametrize("command", ["plan", "invoke"])
+@pytest.mark.parametrize(
+    ("arguments", "error"),
+    [
+        (["--input-json", "{"], "INVALID_INPUT_JSON"),
+        (["--input-json", "[]"], "INVALID_INPUT_JSON"),
+        (["--param", "amount=1", "-p", "amount=2"], "DUPLICATE_PARAM"),
+        (["--input-json", '{"amount": 1}', "--param", "amount=2"], "DUPLICATE_PARAM"),
+        (["--param", "amount"], "INVALID_PARAM"),
+    ],
+)
+def test_invalid_cli_input_exits_before_dispatch(environment, command, arguments, error):
+    code, result = invoke(command, "create", *arguments, "--output", "json")
+    assert code == 2 and result["error"]["code"] == error
+    assert not environment["calls"]
+
+
+def test_repeated_flags_and_file_input_survive_plan_invoke_and_run_show(environment, tmp_path):
+    catalog = environment["registry"]
+    document = json.loads(catalog.read_text())
+    document["operations"][0]["parameters"]["note"] = {"type": "string", "location": "body"}
+    catalog.write_text(json.dumps(document))
+    values = {"amount": 2, "note": "fixture"}
+    code, plan = invoke("plan", "create", "--param", "amount=2", "-p", "note=fixture")
+    assert code == 0 and plan["result"]["input"] == values
+    path = tmp_path / "inputs.json"
+    path.write_text(json.dumps(values))
+    code, blocked = invoke("invoke", "create", "--input-file", str(path))
+    assert code == 7 and blocked["error"]["code"] == "MUTATION_BLOCKED"
+    assert not environment["calls"]
+    journal = ["--run-dir", str(environment["run"])]
+    code, result = invoke("invoke", "create", "--input-file", str(path), "--allow-mutation", *journal)
+    assert code == 0 and len(environment["calls"]) == 1
+    code, restored = invoke("run", "show", *journal, "--full")
+    assert code == 0 and restored["result"]["pending_count"] == 0
+    (attempt,) = restored["result"]["attempts"]
+    assert attempt["input"] == values and attempt["result"]["run_id"] == result["run_id"]
 
 
 def test_input_file_and_stdin_share_validation_and_reject_duplicates(environment, tmp_path):

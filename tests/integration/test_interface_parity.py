@@ -78,7 +78,7 @@ def fixture(tmp_path, monkeypatch):
     )
     (tmp_path / "qa.yaml").write_text('{"environment": "qa"}')
     plugin = ProductPlugin("sample", catalog, runtime_factory=lambda *_: ProductComponents(handlers=[Handler()]))
-    monkeypatch.setattr("qa_cli.app.product_plugin_for", lambda _: plugin)
+    monkeypatch.setattr("qa_runtime.plugins.product_plugin_for", lambda _: plugin)
     monkeypatch.setattr("qa_runtime.workspace.product_plugin_for", lambda _: plugin)
     monkeypatch.setenv("QA_CLI_PRODUCT", "sample")
     monkeypatch.setenv("QA_CLI_PROFILES_DIR", str(tmp_path))

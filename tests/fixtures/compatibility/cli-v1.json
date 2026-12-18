@@ -1,0 +1,325 @@
+{
+  "commands": {
+    "qa": [
+      "--version",
+      "--help"
+    ],
+    "qa mcp": [
+      "--workspace",
+      "--allow-mutation",
+      "--help"
+    ],
+    "qa guide": [
+      "scenario",
+      "--product",
+      "--output",
+      "--help"
+    ],
+    "qa context": [
+      "operation",
+      "--profile",
+      "--profiles-dir",
+      "--registry",
+      "--product",
+      "--output",
+      "--help"
+    ],
+    "qa invoke": [
+      "operation",
+      "--param",
+      "-p",
+      "--input-json",
+      "--input-file",
+      "--after-cursor",
+      "--run-dir",
+      "--profile",
+      "--profiles-dir",
+      "--registry",
+      "--product",
+      "--output",
+      "--allow-mutation",
+      "--help"
+    ],
+    "qa plan": [
+      "operation",
+      "--param",
+      "-p",
+      "--input-json",
+      "--input-file",
+      "--after-cursor",
+      "--profile",
+      "--profiles-dir",
+      "--registry",
+      "--product",
+      "--output",
+      "--help"
+    ],
+    "qa doctor": [
+      "operation",
+      "--network",
+      "--param",
+      "-p",
+      "--input-json",
+      "--input-file",
+      "--profile",
+      "--profiles-dir",
+      "--registry",
+      "--product",
+      "--output",
+      "--help"
+    ],
+    "qa checkpoint": [
+      "operation",
+      "--run-dir",
+      "--profile",
+      "--profiles-dir",
+      "--registry",
+      "--product",
+      "--output",
+      "--help"
+    ],
+    "qa registry": [
+      "--help"
+    ],
+    "qa registry schema": [
+      "--output",
+      "--help"
+    ],
+    "qa registry list": [
+      "--registry",
+      "--product",
+      "--mutating",
+      "--read-only",
+      "--admission",
+      "--kind",
+      "--search",
+      "--service",
+      "--output",
+      "--help"
+    ],
+    "qa registry describe": [
+      "operation",
+      "--registry",
+      "--product",
+      "--profile",
+      "--profiles-dir",
+      "--output",
+      "--help"
+    ],
+    "qa config": [
+      "--help"
+    ],
+    "qa config requirements": [
+      "--operation",
+      "--profile",
+      "--template",
+      "--profiles-dir",
+      "--registry",
+      "--product",
+      "--output",
+      "--help"
+    ],
+    "qa config init": [
+      "--operation",
+      "--profile",
+      "--template",
+      "--profiles-dir",
+      "--registry",
+      "--product",
+      "--output",
+      "--help"
+    ],
+    "qa config validate": [
+      "--profile",
+      "--profiles-dir",
+      "--registry",
+      "--product",
+      "--output",
+      "--help"
+    ],
+    "qa product": [
+      "--help"
+    ],
+    "qa product init": [
+      "product_id",
+      "--directory",
+      "--output",
+      "--help"
+    ],
+    "qa product list": [
+      "--output",
+      "--help"
+    ],
+    "qa product import-openapi": [
+      "--source",
+      "--directory",
+      "--service",
+      "--contract-root",
+      "--output",
+      "--help"
+    ],
+    "qa product validate": [
+      "--product",
+      "--output",
+      "--help"
+    ],
+    "qa run": [
+      "--help"
+    ],
+    "qa run init": [
+      "--run-dir",
+      "--profile",
+      "--profiles-dir",
+      "--registry",
+      "--product",
+      "--output",
+      "--help"
+    ],
+    "qa run show": [
+      "--run-dir",
+      "--full",
+      "--output",
+      "--help"
+    ],
+    "qa auth": [
+      "--help"
+    ],
+    "qa auth login": [
+      "--profile",
+      "--profiles-dir",
+      "--timeout-seconds",
+      "--output",
+      "--help"
+    ],
+    "qa workspace": [
+      "--help"
+    ],
+    "qa workspace schema": [
+      "--output",
+      "--help"
+    ],
+    "qa workspace init": [
+      "--directory",
+      "--name",
+      "--output",
+      "--help"
+    ],
+    "qa workspace list": [
+      "--workspace",
+      "--query",
+      "--limit",
+      "--offset",
+      "--output",
+      "--help"
+    ],
+    "qa workspace describe": [
+      "operation",
+      "--workspace",
+      "--output",
+      "--help"
+    ],
+    "qa workspace plan": [
+      "operation",
+      "--workspace",
+      "--param",
+      "--input-file",
+      "--output",
+      "--help"
+    ],
+    "qa workspace doctor": [
+      "operation",
+      "--workspace",
+      "--output",
+      "--help"
+    ],
+    "qa workspace invoke": [
+      "operation",
+      "--workspace",
+      "--param",
+      "--input-file",
+      "--allow-mutation",
+      "--output",
+      "--help"
+    ],
+    "qa browser": [
+      "--help"
+    ],
+    "qa browser install": [
+      "--browser",
+      "--headless-only",
+      "--dry-run",
+      "--output",
+      "--help"
+    ]
+  },
+  "help": {
+    "qa": [
+      "Usage: qa [OPTIONS] COMMAND [ARGS]...",
+      "AgentQit QA runtime. Start with 'qa guide --output json'.",
+      "--version Show the installed version.",
+      "--help Show this message and exit.",
+      "mcp Run the local MCP interface over stdio; stdout is reserved for the protocol.",
+      "guide Explain the requirements/change investigation workflow or business context for a product process.",
+      "context Show non-secret profile defaults and effective caller input for an optional operation.",
+      "invoke Execute one registered operation with validated input and a stable result envelope.",
+      "plan Validate exact input and show its scoped plan without credentials or network I/O.",
+      "doctor Check selected configuration; --network explicitly probes one registered read-only operation.",
+      "checkpoint Capture partition offsets for an operation supporting observation checkpoints (network read).",
+      "registry Inspect versioned operation registries.",
+      "config Create a minimal profile, explain requirements, or validate configuration.",
+      "product Create and validate product packages from local contracts.",
+      "run Create and inspect private local evidence journals.",
+      "auth Explicit local login to the credential provider.",
+      "workspace Use local catalogs without installing a product package.",
+      "browser Explicit browser provisioning; offline checks never install browsers."
+    ],
+    "qa invoke": [
+      "Usage: qa invoke [OPTIONS] {operation}",
+      "Execute one registered operation with validated input and a stable result envelope.",
+      "* operation <str> Registry operation id. [required]",
+      "--param -p <str> Operation input as KEY=VALUE; repeatable.",
+      "--input-json <str> Operation input as one JSON object.",
+      "--input-file <path> JSON input file, or - for stdin.",
+      "--after-cursor <path> Checkpoint JSON file for a declared after-cursor input.",
+      "--run-dir <path> Persist a pending attempt and its result.",
+      "--profile <str> Profile name under the profiles directory.",
+      "--profiles-dir <path> Override the profile directory.",
+      "--registry <path> Registry YAML file or directory; repeatable.",
+      "--product <str> Installed product package name.",
+      "--output <str> json or human.",
+      "--allow-mutation Allow a registry-marked mutating operation.",
+      "--help Show this message and exit."
+    ],
+    "qa registry list": [
+      "Usage: qa registry list [OPTIONS]",
+      "List operations and their agent admission, safety and input summary.",
+      "--registry <path> Registry YAML file or directory; repeatable.",
+      "--product <str> Installed product package name.",
+      "--mutating --read-only Filter by mutation safety marker.",
+      "--admission <str> Filter by admission; repeatable.",
+      "--kind <str> Filter by operation handler kind; repeatable.",
+      "--search <str> Case-insensitive substring in operation id or purpose.",
+      "--service <str> Filter HTTP operations by config.service; repeatable.",
+      "--output <str> json or human.",
+      "--help Show this message and exit."
+    ],
+    "qa run show": [
+      "Usage: qa run show [OPTIONS]",
+      "Restore saved inputs, outcomes and pending attempts without credentials or network.",
+      "* --run-dir <path> [required]",
+      "--full Include complete saved command results.",
+      "--output <str>",
+      "--help Show this message and exit."
+    ],
+    "qa workspace plan": [
+      "Usage: qa workspace plan [OPTIONS] {operation}",
+      "Compile and validate one exact input without I/O.",
+      "* operation <str> [required]",
+      "* --workspace <path> Workspace directory or agentqit.yaml file. [required]",
+      "--param <str>",
+      "--input-file <path>",
+      "--output <str> [default: json]",
+      "--help Show this message and exit."
+    ]
+  }
+}

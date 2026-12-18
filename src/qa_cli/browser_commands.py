@@ -12,7 +12,7 @@ import anyio
 import typer
 
 from qa_cli.parsing import StructuredTyperGroup
-from qa_cli.renderers import render
+from qa_cli.results import finish_command
 from qa_runtime.application import failure_result, local_result
 from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
@@ -87,6 +87,4 @@ def install(
         )
     except Exception as error:
         result = failure_result("browser install", error, started_at, started)
-    render(result, output)
-    if result.exit_code:
-        raise typer.Exit(result.exit_code)
+    finish_command(result, output)

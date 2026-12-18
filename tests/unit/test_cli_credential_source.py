@@ -6,7 +6,7 @@ from pathlib import Path
 import anyio
 import pytest
 
-from qa_cli.app import _credential_source
+from qa_cli.execution import _credential_source
 from qa_runtime.adapters.credential_helper import SubprocessCredentialSource, UnavailableCredentialSource
 from qa_runtime.errors import RuntimeFailure
 

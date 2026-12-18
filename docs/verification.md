@@ -34,6 +34,27 @@ The standard suite also runs the [runtime and evidence benchmark](runtime-benchm
 with synthetic transports. It checks the report schema, operation outcomes,
 resource lifetimes and journal I/O counts without machine-specific latency limits.
 
+## CLI compatibility
+
+The [CLI baseline](../tests/fixtures/compatibility/cli-v1.json) was captured from
+the installed CLI before the command groups moved. It records command paths,
+argument names, option aliases including negative flags, and representative help.
+The source suite checks it with Typer. The isolated installation check inspects
+the installed command tree and runs the `qa` executable for each saved help page.
+Both ignore terminal decoration and line wrapping. Review intentional changes
+to this baseline alongside the corresponding command and user documentation.
+
+```sh
+uv run pytest tests/unit/test_cli_parsing.py tests/unit/test_dependency_boundaries.py \
+  tests/integration/test_cli_evidence_workflow.py tests/integration/test_cli_workspace.py
+```
+
+The integration tests use fake transports for successful calls. They check
+single-document JSON output, malformed input, repeated flags, input files,
+mutation rejection, planning, invocation and saved run inspection.
+The dependency tests scan imports inside functions as well as module-level
+imports, reject cycles and enforce the runtime and CLI entry-point boundaries.
+
 ## Package checks
 
 ```sh
@@ -56,7 +77,9 @@ isolated Python (`-I`) and a new `--output` directory. It verifies package impor
 origins, version entry points, schema export, CLI JSON planning, MCP stdio and
 the [Python API](python-api.md). The Python check discovers, describes and
 plans an operation, opens a task, reads evidence and verifies task closure.
-`--with-example` adds the independently installed offline Orders consumer.
+The smoke script reads the CLI baseline relative to its source location.
+`--with-example` adds the independently installed offline Orders consumer,
+a product CLI plan, a denied write and local journal inspection.
 Adding `--browser` exercises UI creation, API observation, PNG capture and trace
 finalization.
 

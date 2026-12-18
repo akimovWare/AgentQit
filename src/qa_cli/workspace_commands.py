@@ -9,10 +9,11 @@ import anyio
 import typer
 import yaml
 
+from qa_cli.inputs import command_input
 from qa_cli.parsing import StructuredTyperGroup
-from qa_cli.renderers import render
+from qa_cli.results import finish_command
 from qa_runtime.application import WorkspaceApplication, failure_result, local_result
-from qa_runtime.contracts import CommandResult, ExitCode
+from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.execution import close_with_warning
 from qa_runtime.workspace import Workspace, WorkspaceManifest
@@ -22,16 +23,12 @@ WorkspaceOption = Annotated[Path, typer.Option("--workspace", help="Workspace di
 OutputOption = Annotated[str, typer.Option("--output")]
 
 
-def _finish(result: CommandResult, output: str) -> None:
-    render(result, output)
-    if result.exit_code:
-        raise typer.Exit(result.exit_code)
-
-
 @workspace_app.command("schema")
 def schema(output: OutputOption = "json") -> None:
     """Export the supported workspace JSON Schema without files, credentials, or I/O."""
-    _finish(local_result("workspace schema", {"schema": WorkspaceManifest.model_json_schema(by_alias=True)}), output)
+    finish_command(
+        local_result("workspace schema", {"schema": WorkspaceManifest.model_json_schema(by_alias=True)}), output
+    )
 
 
 @workspace_app.command("init")
@@ -89,7 +86,7 @@ def initialize(
         result = local_result("workspace init", {"directory": str(directory), "name": name})
     except Exception as error:
         result = failure_result("workspace init", error, started_at, started)
-    _finish(result, output)
+    finish_command(result, output)
 
 
 @workspace_app.command("list")
@@ -107,7 +104,7 @@ def list_operations(
         result = local_result("registry list", app.list_operations(query, limit=limit, offset=offset))
     except Exception as error:
         result = failure_result("registry list", error, started_at, started)
-    _finish(result, output)
+    finish_command(result, output)
 
 
 @workspace_app.command("describe")
@@ -119,7 +116,7 @@ def describe(operation: str, workspace: WorkspaceOption, output: OutputOption = 
         result = local_result("registry describe", app.describe_operation(operation))
     except Exception as error:
         result = failure_result("registry describe", error, started_at, started)
-    _finish(result, output)
+    finish_command(result, output)
 
 
 def _run(
@@ -131,8 +128,6 @@ def _run(
     allow_mutation: bool,
     output: str,
 ) -> None:
-    from qa_cli.app import _command_input
-
     started_at, started = datetime.now(UTC), time.monotonic()
 
     async def execute():
@@ -142,7 +137,7 @@ def _run(
             if mode == "doctor":
                 result = await app.check(operation)
             else:
-                values = _command_input(params or [], None, input_file)
+                values = command_input(params or [], None, input_file)
                 if mode == "plan":
                     result = await app.plan(operation, values)
                 else:
@@ -155,7 +150,7 @@ def _run(
         result = anyio.run(execute)
     except Exception as error:
         result = failure_result(f"{mode} {operation}", error, started_at, started)
-    _finish(result, output)
+    finish_command(result, output)
 
 
 @workspace_app.command("plan")

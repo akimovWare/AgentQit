@@ -25,6 +25,9 @@
 - Add the async `qa.python/v1` embedding API with managed workspace and
   task sessions, typed discovery, planning, execution and evidence retrieval.
   Include an offline Orders consumer in the example plugin wheel.
+- Split CLI registration, input handling, guides and command groups into
+  focused modules. Check command paths, flags and help against an installed
+  CLI baseline.
 
 ## 0.1.3 - 2026-11-24
 

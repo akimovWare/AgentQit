@@ -8,7 +8,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from qa_cli.app import _loaded_evidence_scope
+from qa_cli.selection import loaded_evidence_scope
 from qa_runtime.codecs.catalog import load_codecs
 from qa_runtime.models import DatabaseServiceConfig, HttpServiceConfig, Profile, S3ServiceConfig
 from qa_runtime.registry import OperationRegistry
@@ -43,8 +43,8 @@ def test_registry_schema_change_changes_evidence_scope_without_changing_operatio
     assert first.ids() == second.ids()
     assert first.codecs()["message"].descriptor_path == tmp_path / "schemas/message.pb"
     assert (
-        _loaded_evidence_scope("sample", "qa", Profile(), first).registry_digest
-        != _loaded_evidence_scope("sample", "qa", Profile(), second).registry_digest
+        loaded_evidence_scope("sample", "qa", Profile(), first).registry_digest
+        != loaded_evidence_scope("sample", "qa", Profile(), second).registry_digest
     )
 
 
