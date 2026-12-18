@@ -22,6 +22,9 @@
 - Index evidence summaries in memory and refresh changed records across
   processes. Move journal work off the event loop and check cancellation
   before dispatching a durably recorded operation.
+- Add the async `qa.python/v1` embedding API with managed workspace and
+  task sessions, typed discovery, planning, execution and evidence retrieval.
+  Include an offline Orders consumer in the example plugin wheel.
 
 ## 0.1.3 - 2026-11-24
 

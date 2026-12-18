@@ -6,7 +6,7 @@ AgentQit separates requirements and caller reasoning from deterministic executio
 flowchart TD
   CLI[Product CLI] --> Registry[OperationRegistry]
   CLI --> Compiler[CatalogCompiler]
-  Agent[Workspace CLI and MCP] --> Workspace[WorkspaceApplication]
+  Agent[Workspace CLI, MCP and Python API] --> Workspace[WorkspaceApplication]
   Workspace --> Registry
   Workspace --> Compiler
   Workspace --> Sessions[SessionManager]
@@ -73,7 +73,7 @@ See [CLI/MCP behavior](interface-comparison.md).
 
 ## Browser sessions and evidence
 
-The MCP process owns browser contexts across actions. Each task has an explicit
+The MCP process or [Python host](python-api.md) owns browser contexts across actions. Each task has an explicit
 session; references are scoped to its page and observation. Browser and backend
 operations can append observations to the same journal. The CLI executes independent
 backend operations; it does not attach to live browser contexts.
@@ -85,7 +85,7 @@ backend writes. See [browser behavior](browser-runtime.md) and [security](../SEC
 ## Contracts
 
 Profiles and catalogs use strict schemas and documented YAML aliases. Inputs have
-typed validation and bounded resource bindings. CLI and MCP share `CommandResult`,
+typed validation and bounded resource bindings. CLI, MCP and Python hosts share `CommandResult`,
 error codes, and uncertain-outcome semantics. Mutation admission precedes I/O;
 credentials use explicit providers, recursive redaction, and validated TLS.
 

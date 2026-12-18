@@ -1,12 +1,12 @@
 # Interactive browser runtime
 
-Agents control Playwright through local stdio MCP. Browser and backend calls share
+Agents control Playwright through local stdio MCP or the [Python API](python-api.md#optional-browser-scope). Browser and backend calls share
 the runtime's input validation, mutation admission, and result contract. The caller
 selects actions and interprets observations against requirements.
 
 ## Sessions
 
-The MCP process owns browser contexts across actions. Each browser-enabled task session starts with
+The MCP process or Python host owns browser contexts across actions. Each browser-enabled task session starts with
 an empty, isolated context and owns its pages, references, journal, and artifacts.
 Independent CLI calls do not attach to a live browser context.
 

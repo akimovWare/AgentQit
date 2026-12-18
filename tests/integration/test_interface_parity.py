@@ -1,4 +1,4 @@
-"""Run the same synthetic plugin through both CLIs and an in-memory MCP client."""
+"""Run the same synthetic plugin through both CLIs, an in-memory MCP client and the Python API."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from qa_cli.app import app
 from qa_mcp.server import create_server
+from qa_runtime.api import AgentQit
 from qa_runtime.application import WorkspaceApplication
 from qa_runtime.contracts import CommandResult, ExitCode
 from qa_runtime.errors import RuntimeFailure
@@ -234,6 +235,27 @@ def test_operation_parity(case, fixture, tmp_path, monkeypatch):
         case, "invoke_operation"
     )
     mcp = asyncio.run(tool(server, name, operation_id=operation, **({"allow_mutation": True} if authorized else {})))
+    mcp_events = events.copy()
+    events.clear()
+
+    async def embedded():
+        async with AgentQit(tmp_path, mutations_allowed=True, env={}) as client:
+            if mode == "plan":
+                return await client.plan(operation)
+            async with client.session() as session:
+                if mode == "checkpoint":
+                    return await session.checkpoint(operation)
+                if case == "read":
+                    return await session.observe(operation)
+                return await session.invoke(operation, allow_mutation=authorized)
+
+    python = asyncio.run(embedded())
+    assert events == mcp_events
+    assert python.command == mcp.command
+    assert python.exit_code == mcp.exit_code and python.status == mcp.status
+    assert python.error == mcp.error and python.warnings == mcp.warnings
+    assert python.result == mcp.result and bool(python.evidence) == bool(mcp.evidence)
+    assert "fixture-only" not in python.model_dump_json()
     assert product.command == workspace.command == mcp.command == f"{mode} {operation}"
     assert product.exit_code == workspace.exit_code == mcp.exit_code == {"timeout": 4, "rejected": 7}.get(case, 0)
     assert product.status == workspace.status == mcp.status

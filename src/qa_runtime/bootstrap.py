@@ -21,6 +21,7 @@ from qa_runtime.handlers.kafka import KafkaConsumeOperationHandler, KafkaPublish
 from qa_runtime.handlers.kafka_offsets import KafkaOffsetsOperationHandler
 from qa_runtime.handlers.kubernetes import KubernetesOperationHandler
 from qa_runtime.handlers.s3 import S3OperationHandler
+from qa_runtime.lifecycle import drain
 from qa_runtime.models import Profile
 from qa_runtime.ports.credentials import CredentialSource
 from qa_runtime.ports.database import DatabasePort
@@ -214,7 +215,7 @@ async def build_runtime(
         catalog = CatalogCompiler().compile(registry, scoped, handlers, operation_ids=operation_ids)
         return QaRuntime(catalog, redactor=redactor, resources=resources)
     except BaseException:
-        await _close_failed_build(resources)
+        await drain(_close_failed_build(resources))
         raise
 
 

@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -16,9 +14,7 @@ from pydantic import Field
 from qa_mcp.browser_tools import register_browser_tools
 from qa_mcp.rendering import OperationId, SessionId, read_result, tool_result
 from qa_mcp.session_tools import register_session_tools
-from qa_runtime.application import WorkspaceApplication, failure_result
-from qa_runtime.contracts import ExitCode
-from qa_runtime.errors import RuntimeFailure
+from qa_runtime.application import WorkspaceApplication
 from qa_runtime.version import VERSION
 from qa_runtime.workspace import Workspace
 
@@ -98,20 +94,9 @@ def create_server(
         session_id: SessionId | None = None,
     ) -> CallToolResult:
         """Execute a declared read-only operation for an authorized QA task; mutating operations are rejected."""
-        app = ctx.request_context.lifespan_context
-        started_at, started = datetime.now(UTC), time.monotonic()
-        try:
-            if app.workspace.registry.get(operation_id).mutating:
-                raise RuntimeFailure(
-                    ExitCode.BLOCKED,
-                    "READ_ONLY_TOOL",
-                    "Use the explicit mutation tool for an authorized write",
-                    execution_outcome="not_sent",
-                    retry_advice="do_not_retry",
-                )
-            return tool_result(await app.invoke(operation_id, inputs or {}, session_id=session_id))
-        except Exception as error:
-            return tool_result(failure_result("invoke", error, started_at, started))
+        return tool_result(
+            await ctx.request_context.lifespan_context.observe(operation_id, inputs or {}, session_id=session_id)
+        )
 
     @server.tool(annotations=_WRITE)
     async def invoke_operation(

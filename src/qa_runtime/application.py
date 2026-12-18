@@ -1,4 +1,4 @@
-"""Shared workspace execution for CLI and MCP; no interface imports."""
+"""Shared workspace execution for CLI, MCP and Python hosts."""
 
 from __future__ import annotations
 
@@ -81,6 +81,23 @@ class WorkspaceApplication:
     async def check(self, operation_id: str) -> CommandResult:
         return await self._execute(operation_id, {}, mode="doctor")
 
+    async def observe(
+        self, operation_id: str, params: dict[str, Any], *, session_id: str | None = None
+    ) -> CommandResult:
+        started_at, started = datetime.now(UTC), time.monotonic()
+        try:
+            if self.workspace.registry.get(operation_id).mutating:
+                raise RuntimeFailure(
+                    ExitCode.BLOCKED,
+                    "READ_ONLY_TOOL",
+                    "Use the explicit mutation tool for an authorized write",
+                    execution_outcome="not_sent",
+                    retry_advice="do_not_retry",
+                )
+            return await self.invoke(operation_id, params, session_id=session_id)
+        except Exception as error:
+            return failure_result("invoke", error, started_at, started)
+
     async def invoke(
         self,
         operation_id: str,
@@ -94,10 +111,11 @@ class WorkspaceApplication:
     async def capture(self, operation_id: str, *, session_id: str | None = None) -> CommandResult:
         return await self._execute(operation_id, {}, mode="checkpoint", session_id=session_id)
 
-    async def open_session(self, *, browser: bool = False) -> CommandResult:
+    async def open_session(self, *, browser: bool = False, opaque_evidence: bool = False) -> CommandResult:
         started_at, started = datetime.now(UTC), time.monotonic()
         try:
-            return local_result("session open", await self.sessions.open(browser=browser))
+            payload = await self.sessions.open(browser=browser, opaque_evidence=opaque_evidence)
+            return local_result("session open", payload)
         except TimeoutError:
             return failure_result(
                 "session open",
@@ -114,10 +132,10 @@ class WorkspaceApplication:
         except Exception as error:
             return failure_result("session open", error, started_at, started)
 
-    async def close_session(self, session_id: str) -> CommandResult:
+    async def close_session(self, session_id: str, *, wait: bool = False) -> CommandResult:
         started_at, started = datetime.now(UTC), time.monotonic()
         try:
-            payload = await self.sessions.close(session_id)
+            payload = await self.sessions.close(session_id, wait=wait)
             result = local_result("session close", payload)
             result.warnings.extend(payload["warnings"])
             if result.warnings:
@@ -125,6 +143,17 @@ class WorkspaceApplication:
             return result
         except Exception as error:
             return failure_result("session close", error, started_at, started)
+
+    def read_evidence(
+        self, session_id: str, *, limit: int = 20, offset: int = 0, detail: bool = False
+    ) -> CommandResult:
+        """Read and redact a bounded page in the interface's worker thread."""
+        started_at, started = datetime.now(UTC), time.monotonic()
+        try:
+            page = self.sessions.evidence(session_id, limit=limit, offset=offset, detail=detail)
+            return local_result("session evidence", page)
+        except Exception as error:
+            return failure_result("session evidence", error, started_at, started)
 
     def _credentials(self):
         config = self.workspace.profile.credentials

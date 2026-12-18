@@ -53,9 +53,12 @@ cover source/version/tag consistency and stale-archive rejection.
 
 Use a fresh environment outside the checkout. Run `tools/smoke_installed.py` with
 isolated Python (`-I`) and a new `--output` directory. It verifies package import
-origins, version entry points, schema export, CLI JSON planning, and MCP stdio.
-`--with-example --browser` also exercises the independently installed Orders wheel,
-UI creation, API observation, PNG capture, and trace finalization.
+origins, version entry points, schema export, CLI JSON planning, MCP stdio and
+the [Python API](python-api.md). The Python check discovers, describes and
+plans an operation, opens a task, reads evidence and verifies task closure.
+`--with-example` adds the independently installed offline Orders consumer.
+Adding `--browser` exercises UI creation, API observation, PNG capture and trace
+finalization.
 
 CLI parsing checks reuse the installed application; subprocess checks cover entry
 points and stdio. Startup budgets and runtime execution deadlines are separate.

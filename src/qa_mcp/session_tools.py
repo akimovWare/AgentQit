@@ -31,14 +31,7 @@ def register_session_tools(server: MCPServer) -> None:
         """Read task evidence summaries; request detail selectively. A pending attempt never authorizes a repeat."""
         app = ctx.request_context.lifespan_context
         return await anyio.to_thread.run_sync(
-            read_result,
-            "session evidence",
-            lambda: app.sessions.evidence(
-                session_id,
-                limit=limit,
-                offset=offset,
-                detail=detail,
-            ),
+            lambda: tool_result(app.read_evidence(session_id, limit=limit, offset=offset, detail=detail))
         )
 
     @server.tool(annotations=_LOCAL)

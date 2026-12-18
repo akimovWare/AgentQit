@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import fcntl
 import hashlib
 import json
@@ -23,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from qa_runtime.contracts import CommandResult, ExitCode
 from qa_runtime.errors import RuntimeFailure
+from qa_runtime.lifecycle import drain
 from qa_runtime.security import Redactor, SecretRedactor, redact_command_result
 
 MAX_EVIDENCE_BYTES = 20_000_000
@@ -124,19 +124,7 @@ class EvidenceStore(Protocol):
 
 async def journal_io[T](function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     """Drain a write before releasing its owner, even under direct asyncio cancellation."""
-    with anyio.CancelScope(shield=True):
-        worker = asyncio.create_task(anyio.to_thread.run_sync(partial(function, *args, **kwargs)))
-        cancelled = None
-        while not worker.done():
-            try:
-                # Waiting for completion separately keeps a late worker error
-                # from replacing a cancellation already delivered to the owner.
-                await asyncio.wait({worker})
-            except asyncio.CancelledError as error:
-                cancelled = error
-        if cancelled is not None:
-            raise cancelled from (None if worker.cancelled() else worker.exception())
-        return worker.result()
+    return await drain(anyio.to_thread.run_sync(partial(function, *args, **kwargs)))
 
 
 @dataclass(frozen=True, slots=True)

@@ -15,6 +15,7 @@ import anyio
 from qa_runtime.compiler import CompiledCatalog, CompiledOperation
 from qa_runtime.contracts import CommandResult, ErrorItem, ExitCode, ResultStatus
 from qa_runtime.errors import RuntimeFailure
+from qa_runtime.lifecycle import drain
 from qa_runtime.models import ExecutionContext, OperationDefinition, ParameterDefinition
 from qa_runtime.ports.operation import InputRedactor, InputValidator, ObservationHandler
 from qa_runtime.security import SecretRedactor, redact_command_result
@@ -238,6 +239,10 @@ class QaRuntime:
 
     async def aclose(self) -> None:
         self._closed = True
+        # Direct Task.cancel() can interrupt an AnyIO shield while a port is closing.
+        await drain(self._close_resources())
+
+    async def _close_resources(self) -> None:
         first_error: BaseException | None = None
         for resource in self._resources:
             if id(resource) in self._closed_resources:

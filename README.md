@@ -80,8 +80,9 @@ and `operations/*.yaml`. You supply the application access and expected behavior
 Secret values go through the configured provider; share references with the agent.
 Custom authentication or composition can use a [product plugin](docs/plugin-api.md).
 
-Backend operations work through CLI or MCP. Interactive browser control uses MCP;
-have the agent configure your host to launch:
+Backend operations work through the CLI, MCP and the [Python API](docs/python-api.md).
+Interactive browser control uses task sessions in MCP or Python. For MCP,
+have the agent configure your host to launch the following command.
 
 ```sh
 agentqit-mcp --workspace /absolute/path/to/my-qa
@@ -111,7 +112,7 @@ Available after configuring the workspace and access:
 
 | Integration | Capabilities |
 | --- | --- |
-| Browser · Playwright via MCP | Navigate, fill forms, click/select controls, inspect page state, capture screenshots and traces |
+| Browser · Playwright via MCP or Python | Navigate, fill forms, click/select controls, inspect page state, capture screenshots and traces |
 | HTTP APIs | Call declared endpoints with typed inputs and inspect responses |
 | PostgreSQL | Inspect records and state through reviewed, bounded queries |
 | Kafka | Publish test messages, observe events, and capture partition-offset checkpoints |
@@ -148,7 +149,7 @@ changed. Workspace YAML and credential configuration remain separate from the
 installed application. See [installation and updates](docs/distribution.md).
 
 Live checks require an authorized scope. Mutations additionally require caller
-opt-in and `environment: qa`; MCP also requires an operator-granted host
+opt-in and `environment: qa`. MCP and Python hosts also require an operator-granted
 capability. Inspect state before retrying a write with an unknown outcome. Browser contexts provide task isolation; plugins run trusted code.
 Structured redaction does not sanitize arbitrary screenshots or trace archives.
 Review artifacts before sharing. See [security boundaries](SECURITY.md).
@@ -160,6 +161,7 @@ Review artifacts before sharing. See [security boundaries](SECURITY.md).
 | Connect your application with an agent | [Agent integration](docs/agent-integration.md) |
 | Configure YAML and authentication | [Local workspaces](docs/workspaces.md) |
 | Install, upgrade, and pin versions | [Distribution](docs/distribution.md), [compatibility](docs/compatibility.md) |
+| Embed AgentQit in an asyncio host | [Python API and offline Orders example](docs/python-api.md) |
 | Package a reusable integration | [Plugin setup](docs/getting-started.md), [plugin API](docs/plugin-api.md) |
 | Use browser sessions and evidence | [Browser runtime](docs/browser-runtime.md) |
 | Interpret observations | [Result contract](docs/result-contract.md) |
