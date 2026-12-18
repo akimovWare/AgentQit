@@ -14,6 +14,7 @@ from qa_cli.inputs import command_input
 from qa_cli.results import failure_result, finish_command, internal_failure
 from qa_cli.selection import invocation_scope, selected_registries
 from qa_cli.settings import Settings
+from qa_cli.uploads import UploadOption
 from qa_runtime import plugins
 from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
@@ -31,6 +32,7 @@ def invoke(
         typer.Option("--input-json", help="Operation input as one JSON object."),
     ] = None,
     input_file: Annotated[Path | None, typer.Option("--input-file", help="JSON input file, or - for stdin.")] = None,
+    upload: UploadOption = None,
     after_cursor: Annotated[
         Path | None,
         typer.Option("--after-cursor", help="Checkpoint JSON file for a declared after-cursor input."),
@@ -69,6 +71,8 @@ def invoke(
             selected_product,
             settings.credential_helper,
             run_dir,
+            False,
+            upload,
         )
     except RuntimeFailure as error:
         result = failure_result(command, started, error)
@@ -82,6 +86,7 @@ def plan(
     param: Annotated[list[str] | None, typer.Option("--param", "-p")] = None,
     input_json: Annotated[str | None, typer.Option("--input-json")] = None,
     input_file: Annotated[Path | None, typer.Option("--input-file", help="JSON file, or - for stdin.")] = None,
+    upload: UploadOption = None,
     after_cursor: Annotated[Path | None, typer.Option("--after-cursor")] = None,
     profile: Annotated[str | None, typer.Option("--profile")] = None,
     profiles_dir: Annotated[Path | None, typer.Option("--profiles-dir")] = None,
@@ -95,7 +100,7 @@ def plan(
     try:
         scope = invocation_scope(settings, registry, product, profile, profiles_dir)
         params = command_input(param or [], input_json, input_file, after_cursor)
-        result = anyio.run(plan_operation, operation, scope, params, settings.credential_helper)
+        result = anyio.run(plan_operation, operation, scope, params, settings.credential_helper, True, upload)
     except RuntimeFailure as error:
         result = failure_result(command, started, error)
     except Exception as error:

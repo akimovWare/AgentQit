@@ -8,6 +8,7 @@ from typing import Any
 
 from qa_cli.selection import InvocationScope, loaded_evidence_scope
 from qa_cli.settings import Settings
+from qa_cli.uploads import add_uploads
 from qa_runtime import plugins
 from qa_runtime.adapters.credential_helper import SubprocessCredentialSource, UnavailableCredentialSource
 from qa_runtime.adapters.environment import EnvironmentCredentialSource
@@ -19,7 +20,7 @@ from qa_runtime.credential_config import EnvironmentCredentialConfig, VaultCrede
 from qa_runtime.engine import QaRuntime
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.evidence import EvidenceScope
-from qa_runtime.execution import execute_operation
+from qa_runtime.execution import close_with_warning, execute_operation
 from qa_runtime.models import Profile
 from qa_runtime.profile import ProfileLoader
 from qa_runtime.registry import OperationRegistry
@@ -31,6 +32,14 @@ class AssembledRuntime:
     profile: Profile
     registry: OperationRegistry
     evidence_scope: EvidenceScope
+
+    async def bind_uploads(self, operation: str, params: dict[str, Any], uploads: list[str] | None) -> None:
+        if uploads:
+            try:
+                add_uploads(self.registry.get(operation), params, uploads)
+            except Exception:
+                await close_with_warning(self.runtime.aclose, None)
+                raise
 
 
 def _credential_source(credential_helper: Path | None):
@@ -90,6 +99,7 @@ async def execute(
     credential_helper: Path | None,
     run_dir: Path | None = None,
     capture_only: bool = False,
+    uploads: list[str] | None = None,
 ) -> CommandResult:
     assembled = await _assemble_runtime(
         profile_name,
@@ -99,6 +109,7 @@ async def execute(
         credential_helper,
         operation_ids=(operation,),
     )
+    await assembled.bind_uploads(operation, params, uploads)
     return await execute_operation(
         assembled.runtime,
         assembled.registry.get(operation),
@@ -115,6 +126,7 @@ async def plan_operation(
     params: dict[str, Any],
     credential_helper: Path | None,
     validate_input: bool = True,
+    uploads: list[str] | None = None,
 ) -> CommandResult:
     assembled = await _assemble_runtime(
         scope.profile_name,
@@ -124,6 +136,7 @@ async def plan_operation(
         credential_helper,
         operation_ids=(operation,),
     )
+    await assembled.bind_uploads(operation, params, uploads)
     definition = assembled.registry.get(operation)
     return await execute_operation(
         assembled.runtime,

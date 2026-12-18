@@ -52,6 +52,81 @@ the operation's declared default. Planning and invocation normalize values to
 the declared type. Session journals retain the redacted caller request and
 the effective handler input. See [input evidence](result-contract.md#requested-and-effective-input).
 
+## HTTP forms, files and raw bodies
+
+The HTTP handler defaults to JSON. Set `config.bodyKind` in the operation
+catalog to select another encoding. The [example workspace](../examples/http-bodies/operations.yaml)
+declares all three alternatives.
+
+| `bodyKind` | Parameter locations for the body | Encoding |
+| --- | --- | --- |
+| `json` | `body`, `credential-body` | Existing JSON object or root parameter |
+| `form` | At least one required `form` field | `application/x-www-form-urlencoded` |
+| `multipart` | At least one required `file`, optional additional files and `form` fields | `multipart/form-data` with an automatically generated boundary |
+| `raw` | Exactly one required `raw` parameter | The decoded bytes, including an empty payload |
+
+For example, declare an upload with a file called `attachment` on the wire.
+
+```yaml
+- id: documents.upload
+  purpose: Upload a document with a caption.
+  mutating: true
+  parameters:
+    document: {location: file, type: object, name: attachment, required: true}
+    caption: {location: form, type: string, name: title}
+  config: {service: documents, method: POST, path: /documents, bodyKind: multipart}
+```
+
+Try either plan from the repository root. Both use synthetic data and perform
+no network calls. The second reads a local file selected on the command line.
+
+```sh
+qa workspace plan documents.upload --workspace examples/http-bodies \
+  --input-file examples/http-bodies/input.json
+qa workspace plan documents.upload --workspace examples/http-bodies \
+  --upload document=examples/http-bodies/input.json --param 'caption=Sample'
+```
+
+Product and workspace `plan` and `invoke` accept `--upload KEY=PATH` once per
+`file` or `raw` parameter. A multipart upload sends the basename. Each file uses
+`application/octet-stream`. For a different media type, use inline JSON.
+Keep the input file and uploaded file separate when combining these options.
+Only use `invoke` against an authorized target. For a write, supply
+`--allow-mutation` with environment `qa`. MCP additionally requires the
+host's mutation capability.
+
+Use the same JSON object for `--input-file`, MCP `inputs` and Python parameters.
+For example, the following sends four bytes as the attachment.
+
+```json
+{
+  "document": {"filename": "sample.bin", "encoding": "base64", "data": "AP9hYg=="},
+  "caption": "Example document"
+}
+```
+
+- Declare `file` and `raw` parameters as objects without catalog defaults
+  or nested `properties`. The handler validates the payload directly to
+  preserve case-sensitive encoded data.
+  Each object requires `encoding` (`utf8` or standard padded `base64`) and
+  string `data`. Optional `contentType` accepts a media type such as `image/png`
+  without parameters. Only a file requires and accepts `filename`, a simple
+  basename. JSON inputs and catalogs cannot select a host path.
+- A raw input for `documents.replace` can be
+  `{"id":"example","payload":{"encoding":"utf8","data":"hello","contentType":"text/plain"}}`.
+  Files and raw bodies are buffered in memory. The combined decoded limit
+  is 5 MiB per operation. The CLI JSON input document retains its separate
+  1,000,000-character limit. Use `--upload` for larger local files.
+- Form fields accept strings, integers, numbers and booleans. The handler sends
+  normalized text, using `true` and `false` for booleans. Use distinct wire
+  names. Keep `fixedBody`, `bodyRootParameter` and exact decimal bindings
+  on JSON operations. For other encodings, leave `Content-Type`,
+  `Content-Length` and `Transfer-Encoding` to the handler and transport.
+- Plans and both journal input views mask the entire declared file or raw
+  parameter as `***`. Ordinary form fields and server responses follow the
+  usual redaction rules. A service may echo uploaded bytes. Use nonsecret
+  fixtures and restrict response fields when appropriate.
+
 ## Exact HTTP request decimals
 
 For a top-level HTTP JSON body parameter, add a `decimal` block to `type: number`.
