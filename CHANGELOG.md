@@ -11,6 +11,8 @@
   each invocation once and apply handler masking to product CLI plans.
 - Support optional exact decimal strings in HTTP body parameters with declared
   precision, scale and JSON number or string encoding.
+- Add an offline benchmark for runtime setup, HTTP client and database pool
+  lifetimes, and the cost of reading and writing session evidence.
 
 ## 0.1.3 - 2026-11-24
 

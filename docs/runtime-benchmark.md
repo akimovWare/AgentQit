@@ -1,0 +1,81 @@
+# Runtime and evidence benchmark
+
+Run from a source checkout after `uv sync --frozen`. Choose a new output path
+for every comparison and keep reports out of version control.
+
+```sh
+uv run python tools/benchmark_runtime.py --warmups 1 --samples 5 --output .agentqit/runtime-baseline.json
+```
+
+The [v1 JSON report](schemas/runtime-benchmark-v1.json) identifies the runtime
+source by the Git tree of `HEAD`. Use `--revision LABEL` for exported or modified
+sources. Compare runs on the same host with matching Python, fixture sizes,
+HTTP mode, warmups and sample counts. CI runs one full sample without warmups
+and checks the schema, operation results, page ordering and resource counters.
+Latency has no pass threshold.
+
+## Workloads
+
+Every sample starts with a fresh temporary workspace and application. For each
+transport the same input (`id=17`) runs once in a new session, 100 times in
+one session, then once in each of 100 independent sessions. Reads are serial.
+The single case measures first use. The shared case includes first use followed
+by 99 opportunities for reuse. Application startup and OS cache state are
+outside the comparison.
+
+HTTPX uses a mock transport. A fake asyncpg pool answers a fixed read-only
+query using synthetic credential bindings. Real runtime construction, catalog
+compilation, handlers, adapters, resource ownership and durable journaling
+remain in the path. Add `--loopback` to replace the HTTP mock with an owned
+HTTP/1.1 server on an ephemeral IPv4 loopback port. Both modes avoid model
+calls, external services and application credentials.
+
+Counters describe **one batch** and must agree across measured samples.
+Client acquisitions count HTTPX stream requests and pool acquisitions count
+calls to `pool.acquire()`. Creations and successful closes count the corresponding
+objects separately. The harness also validates returned facts and rejects
+warnings, missing evidence and duplicate closes.
+
+Each timing is the nearest-rank p50 and p95 of **batch totals in milliseconds**,
+excluding warmups. With five samples, p95 is the largest observation.
+
+- `batch` covers the session lifecycle from opening through closing.
+- `end_to_end` sums complete `WorkspaceApplication.invoke` calls including
+  evidence persistence. `handler` measures only handler execution, including
+  lazy transport setup.
+- `setup` measures runtime construction, which includes `compile`.
+  `cleanup` measures runtime closure. These intervals overlap other totals.
+
+For each record size the harness writes 200 pending attempts and finishes
+all of them through the session's file journal. Each completed record,
+including its envelope, occupies exactly 8 KiB or 64 KiB. `storage_bytes`
+includes the manifest. `write` measures all begin/finish pairs. `summary`
+requests the first item, then `traversal` fetches ten pages of 20 summaries
+in order. File reads count repeated descriptor reads, including manifest
+reads. Decoded bytes count actual JSON input before parsing. Neither metric
+estimates physical disk traffic.
+
+## Initial measurements
+
+The default mock run used Linux, CPython 3.12.16, one warmup and five samples
+against runtime tree `7ad40ab239b384a31c06d998be1cc55fdf90a692`. Every read
+built, compiled and closed a runtime. Even one shared session created, used
+and closed 100 HTTP clients or 100 database pools for 100 reads. Independent
+sessions had the same counts. Times below are local observations in ms.
+
+| Transport and session pattern | Setup p50 | Handler p50 | Cleanup p50 | End-to-end p50 / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| HTTP single | 0.91 | 0.49 | 0.09 | 4.70 / 5.22 |
+| HTTP shared | 108.34 | 75.45 | 14.49 | 452.00 / 492.81 |
+| HTTP independent | 103.04 | 73.07 | 11.44 | 432.81 / 450.16 |
+| PostgreSQL single | 0.18 | 0.11 | 0.07 | 2.42 / 4.70 |
+| PostgreSQL shared | 29.59 | 17.16 | 13.20 | 289.58 / 350.77 |
+| PostgreSQL independent | 37.88 | 21.86 | 14.56 | 348.91 / 474.03 |
+
+Each summary read 201 files. A complete traversal read 2,010 files because
+each page decoded the entire journal again.
+
+| Record size | Summary bytes decoded | Traversal bytes decoded | Write p50 | Summary p50 / p95 | Traversal p50 / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 KiB | 1,638,790 | 16,387,900 | 272.58 | 27.38 / 40.94 | 299.86 / 419.18 |
+| 64 KiB | 13,107,590 | 131,075,900 | 215.66 | 68.04 / 76.36 | 602.76 / 911.46 |
