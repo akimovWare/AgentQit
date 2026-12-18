@@ -22,7 +22,7 @@ from qa_runtime.errors import RuntimeFailure
 from qa_runtime.evidence import SQLITE_NAME, EvidenceRecord, EvidenceScope, JournalCodec, RunManifest
 from qa_runtime.security import Redactor
 
-_BUSY_SECONDS = 0.25
+_BUSY_SECONDS = 2.0
 _SCHEMA = (
     "CREATE TABLE journal (slot INTEGER PRIMARY KEY CHECK (slot=1), case_id TEXT NOT NULL UNIQUE, "
     "session_id TEXT NOT NULL, manifest BLOB NOT NULL)",

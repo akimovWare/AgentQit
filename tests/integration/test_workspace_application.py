@@ -177,7 +177,9 @@ def assert_execution_identity(app, port, sid, result):
 @pytest.mark.parametrize("recorded_session", ["file", "sqlite"], indirect=True)
 async def test_overall_budget_records_uncertain_write_and_closes_resources(recorded_session):
     app, port, sid = recorded_session
-    app.workspace.manifest.limits.operation_timeout_seconds = 0.02
+    # Allow the pending record to reach durable storage on slower CI disks.
+    # A deadline during publication is a separate not_sent case tested below.
+    app.workspace.manifest.limits.operation_timeout_seconds = 1.0
     port.hang = True
     result = await app.invoke("orders.create", {}, allow_mutation=True, session_id=sid)
     assert result.status == "timeout" and result.exit_code == 4

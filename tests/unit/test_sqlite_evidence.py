@@ -10,9 +10,11 @@ import stat
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
 from functools import partial
+from threading import Event
 
 import pytest
 
@@ -112,6 +114,31 @@ except RuntimeFailure as error:
     exits = [child.wait(timeout=60) for child in children]
     assert sorted(exits) == [0, 23]
     assert store.get(attempt.attempt_id).result.result == {"value": exits.index(0)}
+    assert store.page()["total"] == 1
+
+
+def test_writer_survives_a_short_lock_then_records_exactly_one_attempt(store, monkeypatch):
+    # An independent writer can be delayed by a burst of durable commits.
+    # Wait for the competing connection to actually try to acquire the lock.
+    entered = Event()
+    connect = sqlite3.connect
+
+    def observed_connect(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(lambda sql: entered.set() if sql == "BEGIN IMMEDIATE" else None)
+        return db
+
+    with ThreadPoolExecutor(max_workers=1) as pool, closing(connect(store.path, autocommit=True)) as owner:
+        owner.execute("BEGIN IMMEDIATE")
+        monkeypatch.setattr(sqlite3, "connect", observed_connect)
+        attempt = pool.submit(store.begin, "example.read", {"index": 1})
+        assert entered.wait(5)
+        with pytest.raises(TimeoutError):
+            attempt.result(timeout=0.35)
+        owner.execute("COMMIT")
+        pending = attempt.result(timeout=5)
+    assert store.records() == (pending,)
+    store.finish(pending, success(1))
     assert store.page()["total"] == 1
 
 

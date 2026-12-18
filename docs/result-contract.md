@@ -125,7 +125,7 @@ state before taking further action.
 
 SQLite commits a pending transaction before the cancellation and session
 checks that precede dispatch. It uses rollback journals and
-`synchronous=EXTRA`. Each lock wait has a 250 ms budget. A blocked pending
+`synchronous=EXTRA`. Each lock wait has a two-second budget. A blocked pending
 write can return `EVIDENCE_BUSY` (exit 4, `not_sent`). The host never
 automatically resubmits the operation. If completion cannot commit, inspect
 the returned warning and the retained attempt. Only a matching pending
