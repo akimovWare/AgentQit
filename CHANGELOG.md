@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-23
+
 - Keep evidence journals readable after oversized results. Report omitted detail,
   reject oversized pending input before dispatch, and identify older oversized
   files separately from readable attempts.
@@ -31,8 +33,8 @@
 - Split CLI registration, input handling, guides and command groups into
   focused modules. Check command paths, flags and help against an installed
   CLI baseline.
-- Prepare a smaller default installation for the next minor series. Source
-  builds load only selected transports. Choose `[postgres,kafka,s3,protobuf]`
+- Install a smaller default dependency set. AgentQit loads only selected
+  transports. Choose `[postgres,kafka,s3,protobuf]`
   for all previous backend SDKs or `[full]` to include Playwright. See
   [upgrade guidance](docs/distribution.md). Browser binaries remain separate.
 - Offer [SQLite evidence](docs/workspaces.md#session-evidence-storage) for new
@@ -41,7 +43,10 @@
 - Share [ranked discovery and filters](docs/interface-comparison.md#discovery)
   across CLI, Python and MCP. Product CLI searches support bounded pages.
   Plain and filter-only product listings remain complete. Substring mode
-  preserves literal matching and ID order.
+  preserves literal matching and ID order. Unknown HTTP service filters now
+  return `INVALID_SERVICE_FILTER`.
+- Add offline Orders Lab evaluation tools for comparing agent outcomes,
+  recorded evidence, time and shared budgets.
 
 ## 0.1.3 - 2026-11-24
 

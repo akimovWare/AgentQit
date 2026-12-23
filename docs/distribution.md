@@ -9,14 +9,13 @@ Supported interpreters are standard CPython 3.12, 3.13, and 3.14 on macOS and Li
 The commands below select Python 3.12; use `--python 3.13` or `--python 3.14` to
 select another supported version.
 
-## Choose dependencies for a source build
+<a id="choose-dependencies-for-a-source-build"></a>
 
-This checkout prepares a smaller default installation for the **next minor
-series**. Published 0.1.x packages keep their original backend dependencies.
-The source still carries 0.1.3 development metadata. Use the Git revision or
-an explicitly built local wheel to test this change. Keep the existing
-`>=0.1,<0.2` index constraint until you choose to migrate. The new extras
-below apply to this source build and any release that announces them.
+## Choose dependencies
+
+AgentQit 0.2.0 makes backend SDKs optional. Before changing a 0.1.x
+constraint, select the extras needed by your catalogs and plugins.
+The same extras apply to PyPI, Git and local wheels.
 
 | Selection | Included capabilities |
 | --- | --- |
@@ -47,13 +46,13 @@ operations still need. Browser startup retains its own dependency diagnostic.
 With uv installed:
 
 ```sh
-uv tool install --python 3.12 'agentqit[browser]>=0.1,<0.2'
+uv tool install --python 3.12 'agentqit[full]>=0.2,<0.3'
 qa browser install --headless-only
 qa workspace init --directory ./my-service-qa --name my-service
 ```
 
-For backend-only use, select `'agentqit>=0.1,<0.2'` and omit browser provisioning.
-The version range accepts compatible 0.1.x updates. Adopt a new minor series
+For backend-only use, select `'agentqit[postgres,kafka,s3,protobuf]>=0.2,<0.3'` and omit browser provisioning.
+The version range accepts compatible 0.2.x updates. Adopt a new minor series
 after reading its migration notes. CI integrations should pin a reviewed version.
 
 uv installs executables on `PATH` and isolates dependencies from other projects.
@@ -77,14 +76,14 @@ source revision.
 ## Install a built wheel
 
 ```sh
-uv tool install --python 3.12 /absolute/path/to/agentqit-0.1.3-py3-none-any.whl
+uv tool install --python 3.12 /absolute/path/to/agentqit-0.2.0-py3-none-any.whl
 ```
 
 For all optional SDKs in a locally built source wheel, use the wheel
 filename produced by that checkout. The example uses its current version.
 
 ```sh
-uv tool install --python 3.12 'agentqit[full] @ file:///absolute/path/to/agentqit-0.1.3-py3-none-any.whl'
+uv tool install --python 3.12 'agentqit[full] @ file:///absolute/path/to/agentqit-0.2.0-py3-none-any.whl'
 qa browser install --headless-only
 ```
 
@@ -117,7 +116,7 @@ while testing a local wheel, run the following in a disposable environment.
 ```sh
 uv venv /tmp/agentqit-check --python 3.12
 uv pip install --python /tmp/agentqit-check/bin/python \
-  'agentqit[postgres,kafka,s3,protobuf] @ file:///absolute/path/to/agentqit-0.1.3-py3-none-any.whl'
+  'agentqit[postgres,kafka,s3,protobuf] @ file:///absolute/path/to/agentqit-0.2.0-py3-none-any.whl'
 /tmp/agentqit-check/bin/qa workspace doctor OPERATION --workspace /absolute/path/to/workspace
 ```
 
@@ -164,7 +163,7 @@ reusable catalogs, custom auth/TLS composition, or operation handlers. They exec
 trusted Python code and must share the application's environment:
 
 ```sh
-uv tool install --python 3.12 --with YOUR_PLUGIN 'agentqit[browser]>=0.1,<0.2'
+uv tool install --python 3.12 --with YOUR_PLUGIN 'agentqit[full]>=0.2,<0.3'
 ```
 
 `YOUR_PLUGIN` is the plugin's distribution name. This index example requires the
