@@ -51,15 +51,15 @@ an order. It runs locally with synthetic data.
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) once, then:
 
 ```sh
-uv tool install --python 3.14 'agentqit[browser]>=0.1,<0.2'
+uv tool install --python 3.14 'agentqit[full]>=0.2,<0.3'
 qa browser install --headless-only
 qa workspace init --directory ./my-qa --name sample
 ```
 
-The published 0.1.x series includes all backend SDKs. Omit `[browser]` and
-browser provisioning for backend-only use. Choose a new workspace directory.
+AgentQit 0.2 installs only the core and HTTP dependencies by default.
+For HTTP-only use, omit `[full]` and browser provisioning. Choose a new workspace directory.
 
-Git builds prepare a smaller default for the next minor series. Use
+When upgrading from 0.1.x, use
 `[postgres,kafka,s3,protobuf]` for the previous backend set or `[full]` to
 also include Playwright. See [install and upgrade guidance](docs/distribution.md#choose-dependencies-for-a-source-build)
 before changing the version constraint. Browser binary installation remains explicit.

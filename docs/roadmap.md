@@ -4,7 +4,7 @@
 
 - Local YAML workspaces and explicit credential/auth providers.
 - HTTP, PostgreSQL, Kafka, S3, and Kubernetes operations.
-- [Selective transport dependencies](distribution.md#choose-dependencies-for-a-source-build) in source builds.
+- [Selective transport dependencies](distribution.md#choose-dependencies-for-a-source-build) in 0.2.x.
 - [Ranked catalog search and filters](interface-comparison.md#discovery), typed input descriptions and offline planning.
 - [Async Python embedding](python-api.md) with managed workspaces and task sessions.
 - Agent-controlled Playwright through task-owned MCP and Python sessions.

@@ -121,7 +121,7 @@ Import `API_VERSION`, `AgentQit`, `Session`, `OperationPage`, `OperationSummary`
 `OperationDefinition`, `ParameterDefinition`, `CommandResult`, `ErrorItem`,
 `ExitCode`, `ResultStatus` and `RuntimeFailure` from `qa_runtime.api`. Obtain
 sessions from `client.session()`. The wheel includes inline type information.
-Patch updates in 0.1.x preserve the documented v1 calls, defaults and result
+Patch updates in 0.2.x preserve the documented v1 calls, defaults and result
 semantics. Accept additive fields. Pin the tested runtime with any
 [product plugin](plugin-api.md). The plugin API remains `qa.product/v1`.
 Internal application, session and storage classes are outside this contract.

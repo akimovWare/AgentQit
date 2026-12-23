@@ -67,7 +67,7 @@ on clients used for forms or multipart requests. Avoid client defaults for
 `Content-Length` and `Transfer-Encoding` for all three non-JSON encodings.
 The HTTPX adapter rejects these conflicts before sending a request.
 
-When targeting the [smaller source installation](distribution.md#choose-dependencies-for-a-source-build),
+When targeting the [minimal installation](distribution.md#choose-dependencies-for-a-source-build),
 declare the extras your plugin needs alongside its exact tested runtime pin.
 For example, a plugin using Kafka with descriptor-set values can require
 `agentqit[kafka,protobuf]==VERSION` after replacing `VERSION` with that pin.

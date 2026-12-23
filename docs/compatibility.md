@@ -16,11 +16,11 @@ support matrix. See [verification](verification.md).
 
 | Surface | Current contract | Promise |
 | --- | --- | --- |
-| Workspace manifest | `apiVersion: agentqit/v1` | Existing valid v1 manifests keep their meaning in 0.1.x |
+| Workspace manifest | `apiVersion: agentqit/v1` | Existing valid v1 manifests keep their meaning in 0.2.x |
 | Profile | Referenced by a v1 workspace | The reviewed v1 profile fields/defaults follow the same policy |
-| Operation catalog | `apiVersion: qa.runtime/v1` | Existing declarations remain accepted in 0.1.x |
-| [Python embedding](python-api.md) | `qa.python/v1` | Documented imports, calls and defaults remain compatible in 0.1.x |
-| CLI/MCP/Python results | `schema_version: "1.0"` | Envelope fields, meanings, exit codes, and uncertain-outcome semantics remain compatible in 0.1.x |
+| Operation catalog | `apiVersion: qa.runtime/v1` | Existing declarations remain accepted in 0.2.x |
+| [Python embedding](python-api.md) | `qa.python/v1` | Documented imports, calls and defaults remain compatible in 0.2.x |
+| CLI/MCP/Python results | `schema_version: "1.0"` | Envelope fields, meanings, exit codes, and uncertain-outcome semantics remain compatible in 0.2.x |
 | Product plugins | `qa.product/v1` and the [documented Python surface](plugin-api.md) | Pin the exact tested AgentQit version |
 | Local session/journal state | Internal | Finish and close tasks before upgrading; active sessions are not portable across versions |
 
@@ -67,11 +67,11 @@ writes. The public result schema and existing file-journal format are unchanged.
 
 ## Backend dependency transition
 
-The smaller default is prepared in Git for the next minor series. Published
+AgentQit 0.2.0 makes backend SDKs optional. Published
 0.1.x installations retain the previous dependency set. The existing index
 range `>=0.1,<0.2` keeps upgrades on that series. Keep this constraint until
 you have selected the [required extras](distribution.md#choose-dependencies-for-a-source-build).
-For locally built wheels, `[postgres,kafka,s3,protobuf]` restores all previous
+For 0.2.x, `[postgres,kafka,s3,protobuf]` restores all previous
 backend SDKs and `[full]` also includes Playwright. Browser binaries remain
 separate. Use a clean environment to test one offline plan per transport.
 No YAML, plugin API or result schema migration is required. To roll back,
@@ -170,8 +170,8 @@ provide before/after YAML, describe the offline validation command, and explain
 rollback. Migration tools must write a new file or require explicit opt-in and a backup.
 The v1 schema has no migration command.
 
-The package-index installation range is `>=0.1,<0.2`, so normal upgrades
-stay within 0.1.x compatibility. Change that constraint explicitly to adopt a new
+The package-index installation range is `>=0.2,<0.3`, so normal upgrades
+stay within 0.2.x compatibility. Change that constraint explicitly to adopt a new
 minor series after reading its migration notes. CI should pin a reviewed version.
 Plugins use exact runtime pins or an explicitly tested compatible range. See
 [installation and updates](distribution.md).
