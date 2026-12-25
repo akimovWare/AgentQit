@@ -1,0 +1,100 @@
+# Autonomous checks
+
+Use `qa auto` to try a short evidence-based run against an imaginary observatory.
+The built-in providers are deterministic. They do not contact a model or a live application.
+The observatory has two slots. An open slot should accept reservations. A maintenance
+slot must reject them.
+
+For requirements, changes and explicit test factors, use [feature design](feature-design.md).
+
+## Try it offline
+
+Run these commands in a private directory. Use the ID inside `result.run_id`
+for later commands. The outer `run_id` identifies this particular CLI invocation.
+
+```sh
+qa auto doctor --profile demo --output json
+qa auto run demo --request-id first --steps 1 --output json
+qa auto status RUN_ID --output json
+qa auto resume RUN_ID --output json
+qa auto report RUN_ID --output json
+```
+
+The local database defaults to `.agentqit/autonomous.sqlite3`. Use the same
+`--state PATH` on all commands to move it. Each observation is committed
+before the next action. Resume opens a fresh tool session. With a pending
+call, wait for the active writer lease to expire. An ambiguous call blocks
+the run and retains its pending record. Review the gap before beginning
+another run. An explicit `qa auto cancel RUN_ID` stops new work. A completed
+report is immutable.
+
+| Example | Execution | Product | What to inspect |
+| --- | --- | --- | --- |
+| `qa auto run demo` | COMPLETED | PASS | Both slot previews match their rules |
+| `qa auto run demo --case defect` | COMPLETED | FAIL | Confirmed contradictions with evidence |
+| `qa auto run demo --case missing` | BLOCKED | INCONCLUSIVE | A preview is incomplete |
+| `qa auto run demo --case mixed` | BLOCKED | FAIL | A confirmed violation survives an unrelated gap |
+| `qa auto run demo --case wait` | WAITING | Pending | No model calls until a later resume |
+
+A successful command can report a failed product check. JSON stdout is one
+standard command result. The report includes a manifest plus JSON and Markdown
+renderings of the same snapshot. Use `--previous-run ID` with a fresh request
+ID for a follow-up. Repeating an identical request ID retrieves the first run.
+A different request under the same ID is rejected.
+
+A file such as [observatory.json](../examples/autonomous/observatory.json)
+can supply a short goal, a site reference and its revision. It uses the same
+two checks. It cannot change the tools, limits, service addresses or fixture
+bindings. Use synthetic data with local profiles. The database is private
+to the operating system account and is not an authenticated team service.
+
+## Install a model extension
+
+The [small example](../examples/autonomous/model) provides a second
+implementation of `ModelProvider.decide`. Build the example in a separate
+directory and install it beside the matching runtime in a clean environment.
+
+```sh
+uv build examples/autonomous/model --wheel --out-dir /tmp/meadow-wheels
+uv pip install --no-deps /tmp/meadow-wheels/meadow_observer-1.0.0-py3-none-any.whl
+python examples/autonomous/model/record_example.py
+qa auto doctor --profile meadow --profiles-dir . --output json
+qa auto run demo --profile meadow --profiles-dir . --output json
+```
+
+Only run the inventory helper on the reviewed example in an isolated build.
+For normal operation, the host obtains the inventory hash from an independent
+trusted build. Store profiles outside user-controlled inputs. The host checks
+the distribution, version, entry point, installed file inventory, role, transport
+and manifest before import. Use a clean immutable environment. In-process
+Python extensions have the permissions of their host. Choose an isolated bridge
+for incompatible packages or a separate trust boundary. Do not select an
+executable or an endpoint from a task description.
+
+The entry point group is `qa_autonomous.providers`. Put the static manifest
+under `qa_autonomous_providers/NAME.json` in the installed distribution.
+A factory receives a host-selected service for its role. The offline example
+requires none. The `doctor` command neither resolves credentials nor imports
+a provider. Removing the extension disables only its pinned profile.
+
+## Embed the runner
+
+Use `qa_autonomous.core.engine.new_run` with a validated `Plan` and a pinned
+profile, persist the request, then call `Runner.drive`. Supply a repository
+with compare-and-swap writes, a model and a trusted host. The host supplies
+fresh grants and build checks, prepares exact inputs, performs observations
+and evaluates them independently. A model receives scoped references and can
+propose one action. Version one of the read loop accepts a proposal matching
+the selected check or a stop. Other proposal shapes are reserved for planning
+and review adapters and cannot authorize execution.
+
+Use `PythonReader` with an entered `qa_runtime.api.AgentQit` or `MCPReader`
+with an authenticated client. Both require a pinned read definition and a
+digest of the resolved input. The host must bind the endpoint, environment,
+account and transport retry policy in its deployment. A dedicated session
+joins a response to one journal record. Project the result onto allowed
+fields before retaining evidence. Neither reader exposes a mutation tool.
+
+The [offline experiments](autonomous-experiments.md) compare frozen records
+and count missing decisions and unknown costs separately. They do not
+measure real model quality without independently collected trials.

@@ -76,9 +76,10 @@ native-tls = true
 agentqit = { workspace = true }
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/qa_runtime", "src/qa_cli", "src/qa_mcp"]
+packages = ["src/qa_runtime", "src/qa_cli", "src/qa_mcp", "src/qa_autonomous"]
 
 [tool.hatch.build.targets.sdist]
+exclude = ["/docs/tech-task", "/docs/products/*/reports/20*/"]
 include = ["src", "tests", "docs", "examples", "tools", "pyproject.toml", "uv.lock", "README.md", "README.pypi.md", "LICENSE", "AGENTS.md", "CONTRIBUTING.md", "CHANGELOG.md", "SECURITY.md", "SUPPORT.md", "CODE_OF_CONDUCT.md", ".github", ".gitignore", ".pre-commit-config.yaml"]
 
 [tool.pytest.ini_options]

@@ -263,6 +263,59 @@
       "--dry-run",
       "--output",
       "--help"
+    ],
+    "qa auto": [
+      "--help"
+    ],
+    "qa auto cancel": [
+      "run_id",
+      "--state",
+      "--output",
+      "--help"
+    ],
+    "qa auto doctor": [
+      "--profile",
+      "--profiles-dir",
+      "--output",
+      "--help"
+    ],
+    "qa auto report": [
+      "run_id",
+      "--state",
+      "--output",
+      "--help"
+    ],
+    "qa auto resume": [
+      "run_id",
+      "--profiles-dir",
+      "--steps",
+      "--state",
+      "--output",
+      "--help"
+    ],
+    "qa auto run": [
+      "task",
+      "--profile",
+      "--case",
+      "--request-id",
+      "--previous-run",
+      "--ttl",
+      "--profiles-dir",
+      "--steps",
+      "--state",
+      "--output",
+      "--help"
+    ],
+    "qa auto status": [
+      "run_id",
+      "--state",
+      "--output",
+      "--help"
+    ],
+    "qa auto design": [
+      "task",
+      "--output",
+      "--help"
     ]
   },
   "help": {
@@ -282,6 +335,7 @@
       "config Create a minimal profile, explain requirements, or validate configuration.",
       "product Create and validate product packages from local contracts.",
       "run Create and inspect private local evidence journals.",
+      "auto Manage evidence-based QA runs. Local profiles use a synthetic observatory.",
       "auth Explicit local login to the credential provider.",
       "workspace Use local catalogs without installing a product package.",
       "browser Explicit browser provisioning; offline checks never install browsers."

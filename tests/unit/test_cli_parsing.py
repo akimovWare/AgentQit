@@ -115,6 +115,6 @@ def test_cli_help_accepts_typer_029_markers_but_rejects_changed_text():
 
     with pytest.raises(AssertionError, match="Unexpected help"):
         check_surface(app, help_text)
-    assert check_surface(app, help_text, installed=True) == 36
+    assert check_surface(app, help_text, installed=True) == 44
     with pytest.raises(AssertionError, match="Unexpected help"):
         check_surface(app, lambda args: help_text(args) + " changed", installed=True)

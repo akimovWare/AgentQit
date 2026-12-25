@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Let autonomous checks continue while they make progress. Keep usage counters
+  and honor limits only when the caller explicitly configures them.
+- Pin data-only step catalogs to a project, host compatibility and reviewed
+  operation definitions. Verify the archive and each file before use.
+- Add offline feature design, proposal refinement and coverage checks.
+- Resolve missing reads from pinned contracts in an isolated inventory.
+- Add a host interface for leased fixtures, state preparation, reconciliation and evidence.
+- Add an optional QA runner, evidence reports, local recovery and a versioned provider SDK.
+- Add a service-level option to stop after the first unauthorized HTTP response.
+- Exclude private working documents from source archives and preflight output.
+
 ## 0.2.0 - 2026-12-23
 
 - Keep evidence journals readable after oversized results. Report omitted detail,

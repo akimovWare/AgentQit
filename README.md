@@ -13,6 +13,9 @@ facts that show what happened beyond the UI.
 Works with your existing coding agent through CLI or local MCP. Python 3.12,
 3.13, and 3.14; macOS and Linux. MIT licensed.
 
+Try the [offline autonomous checks](docs/autonomous.md) in this source version. Run
+`qa auto run demo --output json` to check two fictional observatory slots.
+
 ## Why AgentQit
 
 - **Load project knowledge on demand.** The agent searches your operation catalog

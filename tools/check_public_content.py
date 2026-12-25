@@ -101,6 +101,9 @@ def main() -> None:
         if not path.exists():
             continue
         parts = Path(name).parts
+        if parts[:2] == ("docs", "tech-task"):
+            issues.append({"category": "private-working-document"})
+            continue
         if (
             path.is_symlink()
             or FORBIDDEN.intersection(parts)
