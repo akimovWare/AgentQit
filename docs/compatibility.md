@@ -27,6 +27,13 @@ support matrix. See [verification](verification.md).
 Profile filenames are user choices. `qa.yaml` and the generated `profile.yaml` use
 the same schema. Credentials remain in their explicitly selected external source.
 
+## Feature design
+
+The optional `qa auto design` command in this branch reads `qa.feature/v1` files.
+Its output is a design document. It has no effect on `qa run`, existing `qa auto run`
+records, workspace execution, product discovery or the set of MCP tools. Feature
+adapters are experimental and require an exact version pin.
+
 ## Catalog discovery
 
 [Catalog search](interface-comparison.md#discovery) now ranks results by
@@ -175,3 +182,19 @@ stay within 0.2.x compatibility. Change that constraint explicitly to adopt a ne
 minor series after reading its migration notes. CI should pin a reviewed version.
 Plugins use exact runtime pins or an explicitly tested compatible range. See
 [installation and updates](distribution.md).
+
+## Optional autonomous checks and single-attempt reads
+
+The [autonomous commands](autonomous.md) use a separate store and provider
+group. Existing session journals and the `qa run` commands keep their meaning.
+The service field `retryUnauthorized` defaults to true. Set it to the boolean
+false to invalidate stale credentials and return the first 401 without a
+second transport attempt. This does not control retries in external proxies.
+Older versions reject the new field. Remove it only when single-attempt
+delivery is no longer required. Never resume a pinned run with a different
+provider or profile revision.
+
+For plans created with this experimental API, a check's `prerequisites` lists
+the IDs of other checks that must pass before it can run. Unknown references
+and cycles are rejected when the host loads the plan. Keep the plan and the
+provider schema pinned for the lifetime of a run.

@@ -40,6 +40,8 @@ def test_runtime_and_interface_import_boundaries():
         roots = {name.split(".")[0] for name in imports}
         assert not any(root.startswith("qa_product_") for root in roots), module
         if module.split(".")[0] == "qa_runtime":
+            assert not roots & {"qa_cli", "qa_mcp", "qa_autonomous"}, module
+        if module.split(".")[0] == "qa_autonomous":
             assert not roots & {"qa_cli", "qa_mcp"}, module
         if module.split(".")[0] == "qa_mcp":
             assert "qa_cli" not in roots, module

@@ -63,7 +63,7 @@ def test_release_rejects_stale_wheel(gate, source):
     artifacts.mkdir()
     (artifacts / "agentqit-0.1.0.tar.gz").touch()
     with zipfile.ZipFile(artifacts / "agentqit-0.0.1-py3-none-any.whl", "w") as archive:
-        for package in ["qa_runtime", "qa_cli", "qa_mcp"]:
+        for package in ["qa_runtime", "qa_cli", "qa_mcp", "qa_autonomous"]:
             archive.writestr(f"{package}/__init__.py", "")
         archive.writestr(
             "agentqit-0.0.1.dist-info/METADATA", "Name: agentqit\nVersion: 0.0.1\nLicense-Expression: MIT\n"
@@ -77,3 +77,10 @@ def test_archive_rejects_local_acceptance_reports(gate):
 
     with pytest.raises(ValueError, match="Local acceptance report"):
         validate_paths(["agentqit-0.1.0/docs/products/orders/reports/2026-11-01-session/index.html"])
+
+
+def test_archive_rejects_working_documents(gate):
+    from verify_archives import validate_paths
+
+    with pytest.raises(ValueError, match="Private working documents"):
+        validate_paths(["agentqit-0.2.0/docs/tech-task/example.md"])

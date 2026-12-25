@@ -12,6 +12,9 @@
   and private artifacts.
 - Versioned configuration schemas, plugin contracts, and package validation.
 
+- [Offline autonomous checks and extension contracts](autonomous.md).
+- [Feature design and host-controlled execution](feature-design.md).
+
 ## Development priorities
 
 - Richer operation descriptions and evaluation of terminology on independent catalogs.

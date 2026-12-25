@@ -7,6 +7,7 @@ from typing import Annotated
 import typer
 
 from qa_cli.auth_commands import auth_app
+from qa_cli.auto_commands import auto_app
 from qa_cli.browser_commands import browser_app
 from qa_cli.config_commands import config_app
 from qa_cli.guide_commands import register as register_guides
@@ -30,6 +31,7 @@ app.add_typer(registry_app, name="registry")
 app.add_typer(config_app, name="config")
 app.add_typer(product_app, name="product")
 app.add_typer(run_app, name="run")
+app.add_typer(auto_app, name="auto")
 app.add_typer(auth_app, name="auth")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(browser_app, name="browser")

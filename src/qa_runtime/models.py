@@ -280,6 +280,7 @@ class HttpServiceConfig(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     base_url: str = Field(alias="baseUrl")
+    retry_unauthorized: bool = Field(default=True, alias="retryUnauthorized", strict=True)
     auth_ref: str | None = Field(default=None, alias="authRef")
     tls_ref: str | None = Field(default=None, alias="tlsRef")
 
