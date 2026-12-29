@@ -36,6 +36,10 @@ operations and returns facts.
 
 > Cancel an order. Verify that both the UI and API show CANCELLED, and show the evidence.
 
+**[Try the offline Orders review](examples/orders/README.md#review-a-cancellation-offline)**.
+Run one command to see why a late UI mismatch changes a passing check to
+`INCONCLUSIVE`, then `FAIL`, without cancelling the order again.
+
 The browser can confirm what the user sees. A declared API operation can inspect
 the same order. Put both observations in one task session. The agent compares
 the two states against your requirements and keeps the evidence together.
