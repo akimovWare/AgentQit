@@ -634,8 +634,40 @@ def test_requested_reread_requires_a_new_receipt_without_withdrawing_an_independ
     pending = view(*history, active=None, required=("A", "B"))
     assert not pending.propose(COMPLETE).accepted
     assert not pending.propose(SKIP).accepted
+    assert pending.next().targets == ("A",)
+    with pytest.raises(RuntimeFailure) as error:
+        pending.finish("Use the previous receipt")
+    assert error.value.code == "OPEN_OBLIGATIONS"
     assert pending.advance(pending.decide(())).next.targets == ("A",)
     assert pending.progress.passed == ("B",)
     fresh = READ.model_copy(update={"order": 5, "turn": 4, "ref": "again"})
     after = view(*history, fresh, active=None, turn=4, required=("A", "B"))
     assert after.next().stage == "explore" and after.progress.passed == ("A", "B")
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_last_classification_records_exploration_limit_before_review_unless_justifiably_skipped(skip):
+    state = view(READ, active="execute", has_plan=True, budget=0)
+    decisions = state.decide((SKIP,) if skip else ())
+    assert not decisions.rejected
+    turn = state.advance(decisions, finish=True, classify=True)
+    assert [(e.stage, e.status) for e in turn.events] == [
+        ("execute", "completed"),
+        ("explore", "skipped" if skip else "needs_decision"),
+        ("audit", "active"),
+    ]
+    assert turn.review_required and turn.next.stage == "audit" and not turn.next.targets
+    resumed = view(READ, *turn.events, active=None, budget=0)
+    assert resumed.statuses["explore"] == ("skipped" if skip else "needs_decision")
+    assert not resumed.advance(resumed.decide(()), finish=True, classify=True).events
+
+
+def test_last_response_preserves_a_current_exploration_and_does_not_close_missing_checks():
+    done = StageEvent(
+        stage="explore", status="completed", ref="f", revision="v1", order=3, turn=2, reason="Read the second counter"
+    )
+    state = view(READ.model_copy(update={"stage": "explore"}), done, active=None, budget=0)
+    final = state.advance(state.decide(()), finish=True, classify=True)
+    assert final.review_required and [e.stage for e in final.events] == ["audit"]
+    missing = view(active="execute", budget=0)
+    assert not missing.advance(missing.decide(()), finish=True, classify=True).review_required

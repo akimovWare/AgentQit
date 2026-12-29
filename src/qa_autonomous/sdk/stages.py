@@ -414,19 +414,10 @@ class State:
         if rejected_selection and not any(e.status == "active" for e in events) and step.targets:
             refused = Step(stage=step.stage, reason="Selection refused")
             return Turn(events=events, next=refused, review_required=False)
-        ready = finish and not (self.work.pending_actions or self.work.unread_changes or state.progress.questions)
-        unverified = (
-            not self.work.has_plan
-            and not state.progress.questions
-            and (classify or self.active == "audit")
-            and any(o.role == "finding" and o.eligible for o in self.observations.values())
-        )
-        limited = any(e.status == "needs_decision" for e in events)
-        if unverified or (
-            ready
-            and step.stage not in {"design", "explore", "execute"}
-            and (limited or (not state.progress.pending and step.stage in {"audit", "report"}))
-        ):
+        review = state._requires_review(step.stage, finish, classify)
+        if review:
+            if self.work.has_plan and not state.progress.explored:
+                events += (state._event("explore", "needs_decision", "NOT_VERIFIED"),)
             step = Step(stage="audit", reason="Review the requested conclusion against the journal")
         elif classify or (self.active == "audit" and step.stage == "audit"):
             step = Step(stage="report", reason="FINISH_REQUIRED")
@@ -434,7 +425,22 @@ class State:
             e.stage == step.stage and e.status == "needs_decision" for e in events
         ):
             events += (state._start(step),)
-        return Turn(events=events, next=step, review_required=unverified or (ready and step.stage == "audit"))
+        return Turn(events=self._ordered(events), next=step, review_required=review)
+
+    def _requires_review(self, stage: Stage, finish: bool, classify: bool) -> bool:
+        if self.work.pending_actions or self.work.unread_changes or self.progress.questions:
+            return False
+        if (
+            not self.work.has_plan
+            and (classify or self.active == "audit")
+            and any(o.role == "finding" and o.eligible for o in self.observations.values())
+        ):
+            return True
+        if not finish or self.progress.pending:
+            return False
+        if stage == "sources":
+            return self.statuses[stage] == "needs_decision"
+        return stage in {"audit", "report"} or (stage == "explore" and (classify or not self.budget))
 
     def _outcome(self, finish: bool) -> StageEvent | None:
         stage = self.active
