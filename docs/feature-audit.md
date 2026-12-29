@@ -122,7 +122,12 @@ no open questions or gaps. A confirmed mandatory failure prevents a skip
 even when another check passed. Review follows the explored check and its
 evidence scope. An earlier unresolved conflict on that check stays open
 even if a repeat uses a new journal reference or returns a match.
-An unrelated optional reading does not become a mandatory check.
+While that conflict is open, `explore` rejects a switch to another check
+with `UNRESOLVED_EXPLORATION`. Follow `next` and `review` to address the
+dispute. Continue independent approved reads through `record` or `collect`
+without an exploration question. An unrelated optional reading retains its
+original weight. Once the dispute is resolved, another check can be explored.
+
 New evidence or a reopened question invalidates a previous skip.
 After an accepted skip, call `next(now)` and perform the audit.
 With incomplete coverage, explore using a fresh verified reading or

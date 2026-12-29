@@ -316,7 +316,11 @@ class Audit(Message):
         updated = self.record(fact)
         if updated is self or not fact.observed_at <= now < fact.valid_until or not fact.substantive:
             return self
-        if not any(row.verdict == "PASS" for row in self._coverage(now)):
+        rows = self._coverage(now)
+        pending = self._unresolved_probe(rows)
+        if pending is not None and pending != fact.check:
+            raise rejected("UNRESOLVED_EXPLORATION")
+        if not any(row.verdict == "PASS" for row in rows):
             raise rejected("EXPLORATION_REQUIRES_OBSERVATION")
         return updated.model_copy(update={"exploration": f"{question} [{fact.refs[0]}]"})
 
@@ -445,21 +449,25 @@ class Audit(Message):
             )
         return Step(stage="audit", reason="Check coverage against host evidence")
 
+    def _unresolved_probe(self, rows: tuple[Coverage, ...]) -> str | None:
+        # Coverage can select an earlier dispute than the last reading used for exploration.
+        probe = next((f for f in reversed(self.facts) if self._explored(f.refs[0])), None)
+        if probe:
+            for row in rows:
+                if row.verdict == "INCONCLUSIVE" and row.evidence and row.evidence.scope == probe.scope:
+                    return row.target.check
+        return None
+
     def review(self, now: Stamp) -> Step:
         """Return the host's decision after auditing, even if execution stopped early."""
         if step := self._grounding() or self._planning():
             return step
         rows = self._coverage(now)
-        # Coverage can select an earlier dispute than the last reading used for exploration.
-        probe = next((f for f in reversed(self.facts) if self._explored(f.refs[0])), None)
+        pending = self._unresolved_probe(rows)
         gaps = [
             r.target.check
             for r in rows
-            if r.verdict == "INCONCLUSIVE"
-            and (
-                r.target.mandatory
-                or (probe and probe.check == r.target.check and r.evidence and probe.scope == r.evidence.scope)
-            )
+            if r.verdict == "INCONCLUSIVE" and (r.target.mandatory or r.target.check == pending)
         ]
         gaps.extend(g.ref for g in self.gaps)
         if gaps:

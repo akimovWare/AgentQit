@@ -567,3 +567,66 @@ def test_repeat_probe_keeps_the_open_dispute_on_its_own_check(verdict):
     assert report.checks[2] == ready.report(NOW).checks[2]
     independent = ready.explore("Does the primary reader agree?", evidence("one", "separate"), NOW)
     assert independent.report(NOW).verdict == "PASS"
+
+
+@pytest.mark.parametrize("destination", ["one", "two", "other"])
+def test_open_probe_cannot_be_replaced_but_independent_readings_can_continue(destination):
+    probe = TARGETS[1].model_copy(update={"mandatory": False})
+    other = probe.model_copy(update={"check": "other", "subject": "seat-other"})
+    plan = PLAN.model_copy(update={"targets": (TARGETS[0], probe, other)})
+    ready = plan.record(evidence("one", "initial"))
+    conflict = evidence("two", "dispute", "INCONCLUSIVE", scope=plan.scope("two"))
+    pending = ready.explore("Does the other channel agree?", conflict, NOW)
+    new = evidence(destination, "match", scope=plan.scope(destination))
+    if destination == "two":
+        pending = pending.explore("Will another session agree?", new, NOW)
+    else:
+        with pytest.raises(RuntimeFailure) as error:
+            pending.explore("Is another channel available?", new, NOW)
+        assert error.value.code == "UNRESOLVED_EXPLORATION"
+        assert pending.facts == (*ready.facts, conflict)
+        pending = pending.record(new)
+    assert pending.facts[-1] == new
+    assert pending.next(NOW).stage == "audit"
+    assert pending.review(NOW).stage == "design" and pending.review(NOW).targets == ("two",)
+    assert pending.report(NOW).verdict == "INCONCLUSIVE"
+    with pytest.raises(RuntimeFailure):
+        pending.skip_exploration("No additional risk", NOW)
+
+
+def test_another_probe_is_allowed_after_rechecking_the_disputed_binding():
+    probe = TARGETS[1].model_copy(update={"mandatory": False})
+    plan = PLAN.model_copy(update={"targets": (TARGETS[0], probe)})
+    ready = plan.record(evidence("one", "initial"))
+    conflict = evidence("two", "dispute", "INCONCLUSIVE", scope=plan.scope("two"))
+    pending = ready.explore("Does the cached preview agree?", conflict, NOW)
+    match = evidence("two", "match", scope=plan.scope("two"))
+    repeated = pending.explore("Can another session reproduce this?", match, NOW)
+    followup = evidence("one", "another-session")
+    with pytest.raises(RuntimeFailure):
+        repeated.explore("Can the first channel change?", followup, NOW)
+    direct = probe.model_copy(update={"binding": digest("uncached-reader")})
+    revised = repeated.revised(plan.model_copy(update={"targets": (TARGETS[0], direct)}))
+    confirmed = revised.record(evidence("two", "direct", scope=revised.scope("two")))
+    assert confirmed.report(NOW).checks[1].verdict == "PASS"
+    done = confirmed.explore("Can the first channel change?", followup, NOW)
+    assert done.next(NOW).stage == "audit" and done.review(NOW).stage == "report"
+    assert done.report(NOW).verdict == "PASS"
+
+
+def test_open_optional_probe_allows_new_independent_work_without_losing_the_dispute():
+    probe = TARGETS[1].model_copy(update={"mandatory": False})
+    plan = PLAN.model_copy(update={"targets": (TARGETS[0], probe)})
+    ready = plan.record(evidence("one", "first"))
+    conflict = evidence("two", "dispute", "INCONCLUSIVE", scope=plan.scope("two"))
+    pending = ready.explore("Does a separate reader agree?", conflict, NOW)
+    repeated = pending.record(evidence("two", "match", scope=plan.scope("two")))
+    other = TARGETS[1].model_copy(update={"check": "other", "subject": "seat-other"})
+    expanded = repeated.revised(plan.model_copy(update={"targets": (*plan.targets, other)}))
+    assert expanded.next(NOW).stage == "execute" and expanded.next(NOW).targets == ("other",)
+    done = expanded.record(evidence("other", "independent", scope=expanded.scope("other")))
+    assert done.next(NOW).stage == "audit"
+    report = done.report(NOW)
+    assert report.next.stage == "design" and report.next.targets == ("two",)
+    assert report.verdict == "INCONCLUSIVE" and report.checks[2].verdict == "PASS"
+    assert report.checks[1].evidence == conflict and report.checks[1].redundant == ("match",)
