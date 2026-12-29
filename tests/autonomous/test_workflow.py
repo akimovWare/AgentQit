@@ -494,3 +494,13 @@ def test_repeat_failure_answers_the_question_without_replacing_the_first_failure
     assert report.questions == (() if verdict == "FAIL" else (Q,))
     assert report.verdict == "FAIL" and report.checks[0].evidence == defect
     assert report.history[-1] == answer
+
+
+def test_model_cannot_supply_a_blank_reason_to_workflow_or_the_stage_sdk():
+    from qa_autonomous.sdk.stages import Work, project
+
+    request = Proposal(stage="execute", check="A", reason="   ")
+    flow = Workflow(audit=PLAN, budget=1)
+    work = Work(sources_ready=True, criteria_ready=True, design_ready=True, required=("A", "B"))
+    state = project((), revision=PLAN.revision, budget=1, work=work)
+    assert denied(flow, request) == state.propose(request).rejected[0].reason == "REASON_REQUIRED"

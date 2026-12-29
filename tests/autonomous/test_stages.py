@@ -577,3 +577,45 @@ def test_an_unverified_claim_after_a_read_only_audit_requires_independent_review
     for classify in (False, True):
         turn = state.advance(state.decide(()), finish=False, classify=classify)
         assert not turn.next.targets and turn.review_required
+
+
+def test_design_precedes_the_first_read_and_a_partial_result_keeps_its_design_gap():
+    facts = dict(active="execute", required=("A", "B"), blocked=("A",), design_gaps=("B",), design_ready=False)
+    initial = view(**facts)
+    assert initial.next().stage == "design"
+    partial = DESIGN.model_copy(update={"status": "needs_decision", "turn": 0})
+    started = DESIGN.model_copy(update={"stage": "execute", "status": "active", "order": 2})
+    state = view(partial, started, **facts)
+    assert state.next().targets == ("B",) and state.next().stage == "execute"
+    receipt = READ.model_copy(update={"order": 3, "check": None, "verifies": ("B",)})
+    state = view(partial, started, receipt, **facts)
+    probe = state.advance(state.decide(()), finish=True)
+    assert not probe.review_required and probe.next.stage == "explore"
+    state = view(partial, started, receipt, *probe.events, **facts)
+    revisit = state.advance(state.decide(()), finish=True)
+    assert not revisit.review_required and revisit.next.stage == "design" and revisit.next.targets == ("B",)
+
+
+def test_open_clarification_precedes_independent_review():
+    claim = READ.model_copy(update={"role": "finding", "check": None})
+    question = RISK.model_copy(update={"check": None, "stage": "audit"})
+    state = view(claim, question, active="audit", has_plan=False, design_ready=False, required=())
+    turn = state.advance(state.decide(()))
+    assert turn.next.stage == "execute" and not turn.review_required
+
+
+def test_missing_material_decision_is_recorded_once_on_an_active_source_step():
+    start = DESIGN.model_copy(update={"stage": "sources", "status": "active", "turn": 0})
+    state = view(start, active="sources", sources_ready=False, criteria_ready=False, design_ready=False)
+    turn = state.advance(state.decide(()))
+    assert [(e.stage, e.status) for e in turn.events] == [("sources", "needs_decision")]
+    assert not turn.review_required
+
+
+def test_a_final_unplanned_finding_always_reaches_review_without_a_new_read():
+    start = DESIGN.model_copy(update={"stage": "execute", "status": "active"})
+    closed = RISK.model_copy(update={"check": None, "eligible": False, "order": 2, "turn": 1})
+    claim = READ.model_copy(update={"role": "finding", "check": None, "order": 3})
+    state = view(start, closed, claim, budget=0, active="execute", has_plan=False, required=(), design_ready=False)
+    turn = state.advance(state.decide(()), classify=True)
+    assert turn.review_required and turn.next.stage == "audit" and not turn.next.targets

@@ -81,9 +81,15 @@ class Progress:
             raise rejected("EXPLORATION_NOT_READY")
 
 
+def _check_reason(reason: str | None) -> None:
+    if reason is not None and not reason.strip():
+        raise rejected("REASON_REQUIRED")
+
+
 def select(proposal: Proposal, step: Step, *, visited: bool, bases: Iterable[str]) -> Step:
     """Check a planner's target or justified return against the host's available step."""
     stage, check, ref = proposal.stage, proposal.check, proposal.ref
+    _check_reason(proposal.reason)
     if stage in {"audit", "report"}:
         raise rejected("HOST_DECISION_REQUIRED")
     if proposal.action not in {"select", "revisit"}:
@@ -292,9 +298,8 @@ class State:
 
     def _accept(self, proposal: Proposal) -> StageEvent:
         stage, reason = proposal.stage, proposal.reason
-        if reason is not None and not reason.strip():
-            raise rejected("REASON_REQUIRED")
         if proposal.action == "skip":
+            _check_reason(reason)
             if proposal.ref or proposal.check or not reason:
                 raise rejected("SKIP_REASON_REQUIRED")
             return self._skip(stage, reason)
@@ -408,24 +413,29 @@ class State:
         ready = finish and not (self.work.pending_actions or self.work.unread_changes or state.progress.questions)
         unverified = (
             not self.work.has_plan
+            and not state.progress.questions
             and (classify or self.active == "audit")
             and any(o.role == "finding" and o.eligible for o in self.observations.values())
         )
         limited = any(e.status == "needs_decision" for e in events)
         if unverified or (
             ready
-            and step.stage != "explore"
+            and step.stage not in {"design", "explore", "execute"}
             and (limited or (not state.progress.pending and step.stage in {"audit", "report"}))
         ):
             step = Step(stage="audit", reason="Review the requested conclusion against the journal")
         elif classify or (self.active == "audit" and step.stage == "audit"):
             step = Step(stage="report", reason="FINISH_REQUIRED")
-        if step.stage != state.active:
+        if step.stage != state.active and not any(
+            e.stage == step.stage and e.status == "needs_decision" for e in events
+        ):
             events += (state._start(step),)
         return Turn(events=events, next=step, review_required=unverified or (ready and step.stage == "audit"))
 
     def _outcome(self, finish: bool) -> StageEvent | None:
         stage = self.active
+        if stage == "sources" and not self.work.sources_ready and not self.work.unread_changes:
+            return self.finish("MATERIAL_UNAVAILABLE", status="needs_decision")
         if self.progress.sources is not None:
             return None
         if self.work.pending_actions and not (stage == "explore" and self._new_question):
@@ -554,15 +564,20 @@ def _coverage(
         and exploration.order >= max(verified.values(), default=0)
         and exploration.order > resumed.get("execute", 0)
     )
-    follow_up = tuple(o.ref for o in questions if o.stage == "explore" or (exploration and exploration.ref == o.ref))
+    follow_up = tuple(
+        o.ref
+        for o in questions
+        if not work.has_plan or o.stage == "explore" or (exploration and exploration.ref == o.ref)
+    )
     actionable = tuple(check for check in missing if check not in work.blocked)
     pending = tuple(dict.fromkeys((*actionable, *work.pending_actions, *follow_up)))
+    first_design = not work.design_ready and uncovered and "design" not in latest and not verified
     return Progress(
         criteria=None if work.criteria_ready or work.inapplicable else (),
         design=design,
         questions=bool(questions),
-        pending=() if unbound else pending,
-        observed=bool(verified) and design is None,
+        pending=() if unbound or first_design else pending,
+        observed=bool(verified) and not unbound,
         gaps=actionable,
         passed=tuple(k for k in work.required if k in verified) if work.has_plan else (),
         explored=explored,
