@@ -28,11 +28,11 @@ class Proposal(UniqueJSON, Message):
     stage: Stage
     check: Id | None
     ref: Id | None = None
-    action: Literal["select", "complete", "skip", "revisit"] = "select"
+    action: Literal["select", "complete", "skip", "revisit", "needs_decision"] = "select"
     reason: Text | None = None
 
 
-class Observation(Basis):
+class Observation(UniqueJSON, Basis):
     turn: Count
     stage: Stage | None = None
     verifies: tuple[Id, ...] = ()
@@ -61,16 +61,34 @@ class StageEvent(UniqueJSON, Message):
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
-        if self.status == "facts_only" and self.stage != "report":
-            raise ValueError("Only a report has a presentation choice")
+        if self.status == "facts_only" and self.stage not in {"audit", "report"}:
+            raise ValueError("Only audit and report summaries can be omitted")
         if not self.reason.strip() or (self.status == "reopened" and self.ref is None):
             raise ValueError("Explain each decision and cite a basis for a return")
         if self.ref and self.status not in {"reopened", "completed"}:
             raise ValueError("Only a return or completion can cite a reference")
         return self
 
+    def step(self) -> Step:
+        return Step(stage=self.stage, reason=self.reason, targets=(self.check,) if self.check else ())
 
-class Work(Message):
+    def verify_reference(self, observations: Mapping[str, Observation], previous: StageEvent | None) -> None:
+        """Replay the original scope and chronology. Eligibility can change after a decision."""
+        if not self.ref:
+            return
+        source = observations.get(self.ref)
+        if not source or source.revision != self.revision:
+            raise rejected("UNKNOWN_EVIDENCE")
+        if self.status == "reopened" and (
+            not previous
+            or source.order <= previous.order
+            or source.check != self.check
+            or (source.kind == "question" and source.turn >= self.turn)
+        ):
+            raise rejected("FRESH_BASIS_REQUIRED")
+
+
+class Work(UniqueJSON, Message):
     """Current verified material and obligations. Missing inputs grant no credit."""
 
     turn: Count = 0
@@ -85,6 +103,14 @@ class Work(Message):
     no_target: bool = False
     pending_actions: tuple[Id, ...] = ()
 
+    @property
+    def inapplicable(self) -> bool:
+        return (
+            self.no_target
+            and self.sources_ready
+            and not (self.unread_changes or self.required or self.design_gaps or self.pending_actions)
+        )
+
 
 class Refusal(Message):
     proposal: Proposal
@@ -95,7 +121,7 @@ class Decisions(Message):
     outcomes: tuple[Proposal | Refusal, ...]
     priority: Step | None
     events: tuple[StageEvent, ...]
-    facts_only: bool
+    facts_only: frozenset[Stage]
 
     @property
     def accepted(self) -> tuple[Proposal, ...]:
@@ -188,7 +214,7 @@ class State:
     observations: tuple[Observation, ...]
     latest: Mapping[Stage, StageEvent]
     progress: Progress
-    facts_only: bool
+    facts_only: frozenset[Stage]
 
     @property
     def statuses(self) -> dict[Stage, str]:
@@ -213,11 +239,19 @@ class State:
             return step
         current = self.latest.get(self.active)
         if current and current.status == "reopened":
-            return Step(stage=current.stage, reason=current.reason, targets=(current.check,) if current.check else ())
+            return current.step()
         if step.stage == "audit":
             review = self.progress.next(review=True)
-            if review.stage != "report" or self.work.audit_ready:
+            audit = self.latest.get("audit")
+            if review.stage != "report":
                 return review
+            if (
+                self.work.audit_ready
+                and audit
+                and audit.status == "completed"
+                and all(e.order <= audit.order for e in self.latest.values() if e.stage != "report")
+            ):
+                return Step(stage="report", reason="No applicable test target") if self.work.inapplicable else review
         return step
 
     def _event(
@@ -247,7 +281,7 @@ class State:
         stage, work = self.active, self.work
         if not reason.strip() or len(reason) > 500:
             raise rejected("REASON_REQUIRED")
-        if not stage or self.statuses[stage] in {"completed", "skipped"} or (not self.budget and stage != "report"):
+        if not stage or self.statuses[stage] in {"completed", "skipped"}:
             raise rejected("STEP_NOT_AVAILABLE")
         if status == "needs_decision" and ref is None:
             return self._event(stage, status, reason)
@@ -262,7 +296,11 @@ class State:
             raise rejected("MATERIAL_UNAVAILABLE")
         elif stage in {"design", "execute", "explore"} and not (work.required or work.no_target):
             raise rejected("NO_CHECKS")
-        elif work.pending_actions or not self._ready(stage):
+        elif work.pending_actions:
+            raise rejected("OPEN_OBLIGATIONS")
+        elif not self._ready(stage):
+            if stage == "explore":
+                return self._event(stage, "needs_decision", "NOT_VERIFIED")
             raise rejected("OPEN_OBLIGATIONS")
         return self._event(stage, "completed", reason, ref=ref)
 
@@ -272,8 +310,8 @@ class State:
             return True
         if stage == "audit":
             return work.audit_ready
-        if work.no_target:
-            return not (work.required or work.design_gaps or progress.questions)
+        if work.inapplicable:
+            return not progress.questions
         if stage == "explore":
             boundary = self.latest.get("explore")
             return bool(progress.passed) and any(
@@ -287,37 +325,55 @@ class State:
             return False
         return stage == "design" or not progress.pending
 
-    def _accept(self, proposal: Proposal) -> StageEvent:
-        stage, reason = proposal.stage, proposal.reason
-        if not self.budget:
-            raise rejected("BUDGET_EXHAUSTED")
-        if reason is not None and not reason.strip():
-            raise rejected("REASON_REQUIRED")
-        if stage == "report" and proposal.action == "skip":
-            if not reason or proposal.check or proposal.ref:
-                raise rejected("REPORT_REASON_REQUIRED")
+    def _skip(self, stage: Stage, reason: str) -> StageEvent:
+        progress = self.progress
+        if progress.questions and stage in {"audit", "report"}:
+            raise rejected("OPEN_OBLIGATIONS")
+        if stage == "report":
             return self._event(stage, "facts_only", reason)
-        if stage in {"audit", "report"}:
-            raise rejected("HOST_DECISION_REQUIRED")
-        status = self.statuses[stage]
-        if proposal.action == "skip":
+        if stage == "audit":
+            if progress.skip_blocked or progress.next(review=True).stage not in {"explore", "report"}:
+                raise rejected("OPEN_OBLIGATIONS")
+            return self._event(stage, "facts_only", reason)
+        if stage == "explore":
             if (
-                stage != "explore"
-                or self.active not in {"execute", "explore"}
-                or proposal.ref
-                or proposal.check
-                or status in {"completed", "skipped", "reopened"}
+                self.active not in {"execute", "explore", "audit"}
+                or progress.explored
+                or self.statuses[stage] == "reopened"
             ):
                 raise rejected("SKIP_NOT_AVAILABLE")
-            self.progress.skip_exploration(reason or "")
-            return self._event(stage, "skipped", reason)
-        if proposal.action == "complete":
+            progress.skip_exploration(reason)
+        elif not (
+            stage in {"design", "execute"}
+            and self.work.inapplicable
+            and not progress.questions
+            and self.statuses[stage] not in {"completed", "skipped"}
+        ):
+            raise rejected("SKIP_NOT_AVAILABLE")
+        return self._event(stage, "skipped", reason)
+
+    def _accept(self, proposal: Proposal) -> StageEvent:
+        stage, reason = proposal.stage, proposal.reason
+        if reason is not None and not reason.strip():
+            raise rejected("REASON_REQUIRED")
+        if proposal.action == "skip":
+            if proposal.ref or proposal.check or not reason:
+                raise rejected("SKIP_REASON_REQUIRED")
+            return self._skip(stage, reason)
+        if stage in {"audit", "report"}:
+            raise rejected("HOST_DECISION_REQUIRED")
+        if proposal.action in {"complete", "needs_decision"}:
             if proposal.check or proposal.ref or stage != self.active:
                 raise rejected("STEP_NOT_AVAILABLE")
-            return self.finish(reason or "")
+            status = "completed" if proposal.action == "complete" else "needs_decision"
+            return self.finish(reason or "", status=status)
+        if not self.budget:
+            raise rejected("BUDGET_EXHAUSTED")
+        status = self.statuses[stage]
         if status in {"completed", "skipped"} and not proposal.ref:
             raise rejected("FRESH_BASIS_REQUIRED")
-        choice = select(proposal, self.next(), visited=status == "reopened", bases=self.bases(stage, proposal.check))
+        bases = self.bases(stage, proposal.check) if proposal.ref else ()
+        choice = select(proposal, self.next(), visited=status == "reopened", bases=bases)
         return self._event(
             stage, "reopened" if proposal.ref else "active", choice.reason, check=proposal.check, ref=proposal.ref
         )
@@ -334,21 +390,21 @@ class State:
             try:
                 if proposal.stage in events:
                     raise rejected("DUPLICATE_PROPOSAL")
-                if priority and proposal.stage != "report":
+                if priority and proposal.stage not in {"audit", "report"}:
                     raise rejected("REVISIT_PENDING")
                 event = self._accept(proposal)
             except RuntimeFailure as error:
                 outcomes.append(Refusal(proposal=proposal, reason=error.code))
                 continue
             if event.status == "reopened":
-                priority = Step(stage=event.stage, reason=event.reason, targets=(event.check,) if event.check else ())
+                priority = event.step()
                 outcomes = [
                     p
-                    if isinstance(p, Refusal) or p.stage == "report"
+                    if isinstance(p, Refusal) or p.stage in {"audit", "report"}
                     else Refusal(proposal=p, reason="SUPERSEDED_BY_REVISIT")
                     for p in outcomes
                 ]
-                events = {k: v for k, v in events.items() if k == "report"}
+                events = {k: v for k, v in events.items() if v.status == "facts_only"}
             outcomes.append(proposal)
             events[event.stage] = event
         ordered = tuple(e.model_copy(update={"order": i}) for i, e in enumerate(events.values(), self.position + 1))
@@ -356,25 +412,28 @@ class State:
             outcomes=tuple(outcomes),
             priority=priority,
             events=ordered,
-            facts_only=self.facts_only or "report" in events,
+            facts_only=self.facts_only.union(e.stage for e in ordered if e.status == "facts_only"),
         )
 
 
 _EMPTY = Work()
+_REVISION = TypeAdapter(Id)
+_BUDGET = TypeAdapter(Count)
 
 
 def project(events: Iterable[Observation | StageEvent], *, revision: str, budget: int, work: Work = _EMPTY) -> State:
     """Fold verified events once. Preserve ordering, including ineligible occurrences."""
     try:
-        TypeAdapter(Id).validate_python(revision, strict=True)
-        TypeAdapter(Count).validate_python(budget, strict=True)
+        _REVISION.validate_python(revision, strict=True)
+        _BUDGET.validate_python(budget, strict=True)
     except ValidationError:
         raise rejected("INVALID_STAGE_INPUT", "Supply the confirmed revision and remaining budget.") from None
     latest = {}
     observations = {}
     position = turn = 0
     active = None
-    retried = facts_only = False
+    resumed = {}
+    facts_only = set()
     for event in events:
         if (
             not isinstance(event, (Observation, StageEvent))
@@ -390,46 +449,43 @@ def project(events: Iterable[Observation | StageEvent], *, revision: str, budget
             observations[event.ref] = event
         elif event.revision == revision:
             if event.status == "facts_only":
-                facts_only = True
+                facts_only.add(event.stage)
                 continue
-            previous = latest.get(event.stage)
-            if event.ref:
-                source = observations.get(event.ref)
-                if not source or source.revision != revision:
-                    raise rejected("UNKNOWN_EVIDENCE")
-                if event.status == "reopened" and (
-                    not previous
-                    or source.order <= previous.order
-                    or source.check != event.check
-                    or (source.kind == "question" and source.turn >= event.turn)
-                ):
-                    raise rejected("FRESH_BASIS_REQUIRED")
+            event.verify_reference(observations, latest.get(event.stage))
             latest[event.stage] = event
-            if event.stage == "design" and event.status in {"resumed", "reopened"}:
-                retried = True
+            if event.status in {"resumed", "reopened"}:
+                resumed[event.stage] = event.order
             if event.status in {"active", "reopened", "resumed"}:
                 active = event.stage
             elif active == event.stage:
                 active = None
     current = tuple(o for o in observations.values() if o.revision == revision)
-    progress = _coverage(work, current, latest, retried)
+    progress = _coverage(work, current, latest, resumed)
     return State(
-        revision, budget, work, position, active or work.active, current, MappingProxyType(latest), progress, facts_only
+        revision,
+        budget,
+        work,
+        position,
+        active or work.active,
+        current,
+        MappingProxyType(latest),
+        progress,
+        frozenset(facts_only),
     )
 
 
 def _coverage(
-    work: Work, observations: tuple[Observation, ...], latest: dict[Stage, StageEvent], retried: bool
+    work: Work, observations: tuple[Observation, ...], latest: dict[Stage, StageEvent], resumed: dict[Stage, int]
 ) -> Progress:
     if work.unread_changes or not work.sources_ready:
         return Progress(sources=work.unread_changes)
     eligible = [o for o in observations if o.eligible]
     questions = [o for o in eligible if o.kind == "question"]
-    if work.no_target and not (work.required or questions or work.design_gaps or work.pending_actions):
+    if work.inapplicable and not questions:
         return Progress()
     verified = {target: o.order for o in eligible if o.role == "verification" for target in o.verifies or (o.check,)}
     missing = tuple(check for check in work.required if check not in verified)
-    design = work.design_gaps if work.design_gaps and not retried else None
+    design = work.design_gaps if work.design_gaps and "design" not in resumed else None
     if not work.design_ready or not work.required:
         design = work.design_gaps
     exploration = latest.get("explore")
@@ -437,6 +493,7 @@ def _coverage(
         exploration
         and exploration.status in {"completed", "skipped"}
         and exploration.order >= max(verified.values(), default=0)
+        and (exploration.status != "skipped" or exploration.order > resumed.get("execute", 0))
     )
     follow_up = tuple(o.ref for o in questions if o.stage == "explore")
     pending = tuple(dict.fromkeys((*missing, *work.pending_actions, *follow_up)))

@@ -472,10 +472,11 @@ class Audit(Message):
             for r in rows
         )
 
-    def _progress(self, now: Stamp) -> Progress:
+    def _progress(self, now: Stamp, rows: tuple[Coverage, ...] | None = None) -> Progress:
         if missing := self._grounding():
             return missing
-        rows = self._coverage(now)
+        if rows is None:
+            rows = self._coverage(now)
         blocked = {g.ref for g in self.gaps}
         required = self.required_checks
         pending = tuple(
@@ -534,8 +535,8 @@ class Audit(Message):
         return self._progress(now).next(review=True)
 
     def report(self, now: Stamp, *, stop: str | None = None, steps: tuple[Step, ...] = ()) -> Report:
-        decision = self.review(now)
         rows = self._coverage(now)
+        decision = self._progress(now, rows).next(review=True)
         failed = any(r.target.mandatory and r.verdict == "FAIL" for r in rows)
         # A journal view reports the product result independently of a suggested exploration.
         complete = any(r.target.mandatory for r in rows) and (

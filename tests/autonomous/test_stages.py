@@ -1,6 +1,10 @@
 """One host journal, replayed through the public SDK without performing work."""
 
+from pathlib import Path
+from runpy import run_path
+
 import pytest
+from pydantic import ValidationError
 
 from qa_autonomous.sdk.stages import Observation, Proposal, Refusal, StageEvent, Work, project
 from qa_runtime.errors import RuntimeFailure
@@ -158,3 +162,147 @@ def test_exploratory_question_returns_to_work_and_an_unresolved_gap_gets_one_des
     retry = state.start()
     assert (retry.stage, retry.status, retry.ref) == ("design", "resumed", None)
     assert view(DESIGN, READ, skipped, retry, active=None, design_gaps=("gap",)).next().stage == "audit"
+
+
+def test_offline_example_replays_the_report_and_keeps_mandatory_audit():
+    demo = run_path(str(Path(__file__).parents[2] / "examples/autonomous/stage_decisions.py"))
+    events = demo["run"]()
+    assert [e.order for e in events] == list(range(1, len(events) + 1))
+    assert [(e.stage, e.status) for e in events if isinstance(e, StageEvent)][-3:] == [
+        ("audit", "active"),
+        ("audit", "completed"),
+        ("report", "active"),
+    ]
+
+
+def test_replay_rejects_missing_versions_unknown_receipts_and_disordered_turns():
+    for event in (DESIGN, READ):
+        with pytest.raises(ValidationError):
+            type(event).model_validate(event.model_dump(exclude={"revision"}))
+    claim = StageEvent(
+        stage="design",
+        status="reopened",
+        revision="v1",
+        order=4,
+        turn=3,
+        reason="Read another source",
+        check="A",
+        ref="q",
+    )
+    for history in (
+        (DESIGN, claim),
+        (DESIGN, RISK.model_copy(update={"revision": "old"}), claim),
+        (RISK, claim),
+        (DESIGN, RISK, claim.model_copy(update={"check": None})),
+        (DESIGN, RISK, claim.model_copy(update={"turn": 2})),
+        (DESIGN, RISK, RISK.model_copy(update={"order": 4})),
+        (READ, DESIGN),
+        (DESIGN, READ.model_copy(update={"turn": 0})),
+        (DESIGN, READ.model_copy(update={"turn": 4})),
+        (DESIGN, READ.model_copy(update={"order": 1})),
+    ):
+        with pytest.raises(RuntimeFailure):
+            view(*history)
+
+
+def test_same_reference_can_be_used_once_for_each_visited_stage_only():
+    criteria = CRITERIA.model_copy(update={"order": 2})
+    journal = (DESIGN, criteria, RISK)
+    state = view(*journal)
+    first = state.propose(RETURN)
+    after = view(*journal, *first.events)
+    assert not after.bases("design", "A") and after.bases("criteria", "A") == ("q",)
+    second = after.propose(BACK)
+    assert second.priority.stage == "criteria"
+    resumed = view(*journal, *first.events, *second.events)
+    assert not resumed.bases("criteria", "A") and not resumed.bases("design", "A")
+    assert resumed.propose(RETURN).rejected[0].reason == "FRESH_BASIS_REQUIRED"
+
+
+def test_planner_cannot_set_status_budget_revision_or_eligibility():
+    for extra in ({"status": "resumed"}, {"budget": 1}, {"revision": "v1"}, {"eligible": True}):
+        with pytest.raises(ValidationError):
+            Proposal(**(RETURN.model_dump() | extra))
+    with pytest.raises(ValidationError):
+        Proposal.model_validate_json('{"stage":"design","stage":"execute","check":"A"}')
+    assert view(READ, active="execute").propose(Proposal(stage="audit", check=None, action="complete")).rejected
+
+
+def test_source_and_criteria_gaps_precede_execution():
+    assert view(READ, sources_ready=False).next().stage == "sources"
+    unread = view(READ, unread_changes=("edit",))
+    assert unread.next().stage == "sources" and unread.next().targets == ("edit",)
+    assert view(READ, criteria_ready=False).next().stage == "criteria"
+    assert view(READ, design_ready=False).next().stage == "design"
+    assert view(READ, active="execute", required=("A", "B")).next().targets == ("B",)
+
+
+def test_only_confirmed_absence_of_a_goal_permits_omitting_design_and_execution():
+    proposals = [SKIP.model_copy(update={"stage": stage}) for stage in ("design", "execute")]
+    empty = view(active="criteria", required=(), no_target=True)
+    assert empty.decide(proposals).accepted == tuple(proposals)
+    for facts in ({"no_target": False}, {"no_target": True, "sources_ready": False}):
+        assert not view(required=(), **facts).decide(proposals).accepted
+    assert not view(no_target=True).decide(proposals).accepted
+
+
+def test_audit_summary_is_optional_but_independent_review_is_mandatory():
+    brief = BRIEF.model_copy(update={"stage": "audit"})
+    result = view(READ, active="execute").decide((SKIP, brief, brief))
+    assert result.accepted == (SKIP, brief)
+    assert result.facts_only == {"audit"}
+    assert result.rejected == (Refusal(proposal=brief, reason="DUPLICATE_PROPOSAL"),)
+    pending = view(READ, *result.events, active=None)
+    assert pending.next().stage == "audit" and pending.statuses["audit"] == "pending"
+    assert pending.facts_only == {"audit"}
+    assert pending.propose(Proposal(stage="audit", check=None, action="complete")).rejected
+    assert view(active="execute").propose(brief).rejected
+
+
+def test_new_verification_after_an_objection_permits_another_skip_and_requires_review():
+    first = view(READ, active="execute").propose(SKIP).events[0]
+    reviewed = StageEvent(stage="audit", status="completed", revision="v1", turn=3, order=4, reason="Checked")
+    receipt = READ.model_copy(update={"order": 5, "turn": 4, "ref": "new"})
+    history = READ, first, reviewed, receipt
+    state = view(*history, turn=4, active="execute", audit_ready=True)
+    again = state.propose(SKIP)
+    assert again.accepted == (SKIP,)
+    assert view(*history, *again.events, turn=4, active=None, audit_ready=True).next().stage == "audit"
+
+
+def test_final_turn_may_record_completion_without_authorizing_another_call():
+    state = view(DESIGN, READ, budget=0, active="execute")
+    result = state.decide((COMPLETE, SKIP, RETURN.model_copy(update={"ref": "f"})))
+    assert result.accepted == (COMPLETE, SKIP)
+    assert result.rejected[0].reason == "BUDGET_EXHAUSTED"
+    assert state.statuses["execute"] == "active"
+    assert state.finish("Verified").status == "completed"
+
+
+def test_an_open_question_defers_the_summary_choice():
+    assert view(READ, RISK).propose(BRIEF).rejected[0].reason == "OPEN_OBLIGATIONS"
+    assert view(READ, RISK.model_copy(update={"eligible": False})).propose(BRIEF).facts_only == {"report"}
+
+
+def test_inconclusive_exploration_yields_one_non_credit_outcome():
+    complete = COMPLETE.model_copy(update={"stage": "explore"})
+    result = view(READ).propose(complete)
+    assert len(result.events) == 1
+    assert result.events[0].status == "needs_decision"
+    gap = Proposal(stage="explore", action="needs_decision", check=None, reason="Reader unavailable")
+    outcome = view(READ).propose(gap)
+    assert outcome.accepted == (gap,)
+    assert outcome.events[0].reason == gap.reason and outcome.events[0].status == "needs_decision"
+
+
+def test_clarifying_text_reuses_the_receipt_but_a_challenged_observation_cannot():
+    closed = view(READ, active="execute").decide((COMPLETE, SKIP))
+    audit = view(READ, *closed.events, active=None).start()
+    history = READ, *closed.events, audit
+    clarify = view(*history, active="audit", pending_actions=("clarify",)).start()
+    assert clarify.stage == "execute" and clarify.status == "resumed" and not clarify.ref
+    corrected = view(*history, clarify, active=None).decide((COMPLETE, SKIP))
+    assert corrected.accepted == (COMPLETE, SKIP)
+    assert view(*history, clarify, *corrected.events, active=None).next().stage == "audit"
+    contested = READ.model_copy(update={"eligible": False})
+    assert not view(contested, *history[1:], clarify, active=None).propose(SKIP).accepted

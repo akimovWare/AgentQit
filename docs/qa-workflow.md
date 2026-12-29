@@ -65,6 +65,16 @@ limits on rejected proposals. Persist `flow.model_dump_json()` in trusted
 storage and use `Workflow.model_validate_json(saved)` to continue. Loading
 only the underlying audit loses the decision positions and review policy.
 
+## Decide from an existing journal
+
+Use the [stage decision API](stage-decisions.md) when the host already
+stores its own observations and decisions. Supply authenticated events and
+current obligations to `project`. The SDK selects the next step, checks a
+whole turn of proposals and returns the events to append. The
+[example](../examples/autonomous/stage_decisions.py) includes a restart
+before mandatory audit. `Audit` and `Workflow` use the same stage selection,
+exploration skip and proposal rules.
+
 ## Choose a fresh basis
 
 For an existing host journal, import the selector directly from the SDK.
