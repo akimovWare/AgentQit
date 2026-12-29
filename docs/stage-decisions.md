@@ -172,3 +172,37 @@ At zero budget the host can report the outstanding work without a new call.
   with `action="needs_decision"` and a reason. Ending exploration without
   a discovery emits one `needs_decision` outcome. Neither supplies evidence.
 - An open question blocks a new summary omission until resolved.
+
+## Plan and advance one turn
+
+Keep the single import path `qa_autonomous.sdk.stages`. The host supplies
+`Work(has_plan=True, ...)` for a plan and `has_plan=False` for an investigation
+without one. Having a plan and having a complete design are separate facts.
+
+- `state.plan(proposals=()) -> Decisions` uses verified materials to settle
+  sources, criteria and design. Unread changes stay open. Explicit reasons
+  can establish inapplicability only with a verified absence of a target.
+- `state.advance(decisions, finish=False, classify=False) -> Turn` accepts
+  the result of `state.plan(...)` or `state.decide(...)` on this same
+  snapshot. Pass `finish=True` for an explicit request to finish and
+  `classify=True` for a final response with no more reads. Classification
+  alone never closes an obligation. If no response arrived, do not advance.
+- `Turn.events` is the complete ordered tuple to append once, including
+  accepted decisions, local outcomes and the next stage entry. Do not append
+  `decisions.events` separately. `Turn.next` is a `Step` with the reason and
+  target IDs. `Turn.review_required` requests an independent host review.
+  The audit has no read targets. Only an authenticated reviewer can approve
+  current evidence. A turn carries no positive verdict.
+
+```python
+from qa_autonomous.sdk.stages import Observation, Work, project
+
+work = Work(turn=2, active="execute", has_plan=True, sources_ready=True,
+            criteria_ready=True, design_ready=True, required=("A", "B"))
+receipt = Observation(kind="fact", role="verification", check="A", ref="receipt",
+                      revision="v3", turn=2, order=1, eligible=True)
+state = project((receipt,), revision="v3", budget=2, work=work)
+turn = state.advance(state.decide(()))
+assert (turn.next.stage, turn.next.targets) == ("execute", ("B",))
+assert not turn.review_required
+```

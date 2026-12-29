@@ -323,3 +323,68 @@ def test_expired_only_receipt_after_resuming_leaves_the_target_open():
     exploration = view(expired, active="explore")
     assert exploration.finish("No current observation").status == "needs_decision"
     assert not exploration.propose(SKIP).accepted
+
+
+def test_planning_and_advancing_a_partial_plan_keeps_only_the_missing_check():
+    state = view(active=None, required=("A", "B"))
+    plan = state.plan()
+    assert [event.stage for event in plan.events] == ["sources", "criteria", "design"]
+    started = state.advance(plan)
+    assert started.next.stage == "execute"
+    receipt = READ.model_copy(update={"order": len(started.events) + 1, "turn": 4})
+    state = view(*started.events, receipt, active=None, turn=4, required=("A", "B"))
+    partial = state.advance(state.propose(SKIP), finish=True)
+    assert not partial.events and not partial.review_required
+    assert (partial.next.stage, partial.next.targets) == ("execute", ("B",))
+    unread = view(active=None, unread_changes=("edit",))
+    assert not unread.plan().events
+
+
+def test_planning_without_a_target_and_execution_without_a_plan_need_review():
+    empty = view(active=None, required=(), no_target=True, has_plan=False)
+    omit = [SKIP.model_copy(update={"stage": stage}) for stage in ("design", "execute")]
+    turn = empty.advance(empty.plan(omit), finish=True)
+    assert [e.stage for e in turn.events if e.status == "skipped"] == ["design", "execute"]
+    assert turn.review_required and turn.next.stage == "audit" and not turn.next.targets
+    state = view(active="execute", required=(), has_plan=False)
+    separate = state.advance(state.decide(()))
+    assert separate.next.stage == "audit" and not separate.next.targets
+    assert not separate.review_required
+    assert separate.events[0].status == "needs_decision"
+
+
+def test_exploratory_question_and_reply_resume_both_stages_before_audit():
+    state = view(READ, active="execute")
+    first = state.advance(state.decide(()))
+    assert first.next.stage == "explore"
+    question = RISK.model_copy(update={"order": 5, "turn": 4, "stage": "explore"})
+    state = view(READ, *first.events, question, turn=4, active=None)
+    followup = state.advance(state.decide(()))
+    assert followup.events[0].ref == "q" and "question" in followup.events[0].reason
+    assert (followup.next.stage, followup.events[-1].status) == ("execute", "resumed")
+    closed = question.model_copy(update={"eligible": False})
+    history = READ, *first.events, closed, *followup.events
+    state = view(*history, turn=5, active=None)
+    probe = state.advance(state.decide(()))
+    assert (probe.next.stage, probe.events[-1].status) == ("explore", "resumed")
+    state = view(*history, *probe.events, turn=6, active=None)
+    end = state.advance(state.decide(()), finish=True)
+    assert end.events[0].status == "needs_decision" and end.events[0].reason == "NOT_VERIFIED"
+    assert end.review_required and end.next.stage == "audit"
+
+
+def test_execution_questions_do_not_block_verified_planning_material():
+    other = RISK.model_copy(update={"order": 4, "ref": "q2", "check": "B"})
+    state = view(RISK, other, active=None, required=("A", "B"))
+    plan = state.plan()
+    assert [e.stage for e in plan.events] == ["sources", "criteria", "design"]
+    assert state.advance(plan).next.stage == "execute"
+
+
+def test_an_empty_exploration_stays_open_until_an_explicit_finish():
+    state = view(READ, active="explore")
+    choices = state.decide(())
+    pending = state.advance(choices)
+    assert not pending.events and pending.next.stage == "explore" and not pending.review_required
+    finish = state.advance(choices, finish=True)
+    assert finish.events[0].status == "needs_decision" and finish.review_required
