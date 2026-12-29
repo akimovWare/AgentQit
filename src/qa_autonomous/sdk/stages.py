@@ -198,7 +198,14 @@ class State:
         return step
 
     def _event(
-        self, stage: Stage, status: Status, reason: str, *, check: str | None = None, ref: str | None = None
+        self,
+        stage: Stage,
+        status: Status,
+        reason: str,
+        *,
+        check: str | None = None,
+        ref: str | None = None,
+        order: int | None = None,
     ) -> StageEvent:
         return StageEvent(
             stage=stage,
@@ -207,7 +214,7 @@ class State:
             check=check,
             ref=ref,
             revision=self.revision,
-            order=self.position + 1,
+            order=order or self.position + 1,
             turn=self.work.turn,
         )
 
@@ -217,9 +224,9 @@ class State:
             return None
         return self._start(step)
 
-    def _start(self, step: Step) -> StageEvent:
+    def _start(self, step: Step, order: int | None = None) -> StageEvent:
         status = "resumed" if step.stage in self.latest else "active"
-        return self._event(step.stage, status, step.reason)
+        return self._event(step.stage, status, step.reason, order=order)
 
     def finish(
         self, reason: str, *, ref: str | None = None, status: Literal["completed", "needs_decision"] = "completed"
@@ -354,22 +361,29 @@ class State:
             stage, "reopened" if proposal.ref else "active", reason, check=proposal.check, ref=proposal.ref
         )
 
-    def propose(self, proposal: Proposal) -> Decisions:
-        return self.decide((proposal,))
-
-    def decide(self, proposals: Iterable[Proposal]) -> Decisions:
-        return self._decide(proposals, planning=False)
-
     def plan(self, proposals: Iterable[Proposal] = ()) -> Decisions:
-        """Record settled material in stage order, leaving unread work open."""
-        return self._decide(proposals, planning=True)
+        """Save decisions on verified materials without starting execution."""
+        outcomes, choices, priority = self._decide(proposals, planning=True)
+        if not priority:
+            choices = self._plan_events(choices)
+        events = self._ordered(choices.values())
+        return Decisions(
+            outcomes=outcomes,
+            priority=priority,
+            events=events,
+            facts_only=self.facts_only.union(e.stage for e in events if e.status == "facts_only"),
+        )
 
-    def _decide(self, proposals: Iterable[Proposal], *, planning: bool) -> Decisions:
+    def _decide(self, proposals: Iterable[Proposal], *, planning: bool):
         """Evaluate one turn. A justified return replaces earlier competing choices."""
         outcomes = []
         events = {}
         priority = None
+        if isinstance(proposals, (Decisions, Proposal, Mapping, str, bytes)):
+            raise rejected("INVALID_PROPOSAL", "Pass a sequence of planner proposals.")
         for proposal in proposals:
+            if not isinstance(proposal, Proposal):
+                raise rejected("INVALID_PROPOSAL", "Only planner proposals can select work.")
             try:
                 if proposal.stage in events:
                     raise rejected("DUPLICATE_PROPOSAL")
@@ -387,17 +401,7 @@ class State:
                         del events[prior.stage]
             outcomes.append(proposal)
             events[event.stage] = event
-        if planning and not priority:
-            events = self._plan_events(events)
-        ordered = self._ordered(events.values())
-        result = Decisions(
-            outcomes=tuple(outcomes),
-            priority=priority,
-            events=ordered,
-            facts_only=self.facts_only.union(e.stage for e in ordered if e.status == "facts_only"),
-        )
-        result._origin = (self, result.events, result.priority)
-        return result
+        return tuple(outcomes), events, priority
 
     def _ordered(self, events: Iterable[StageEvent]) -> tuple[StageEvent, ...]:
         return tuple(
@@ -418,35 +422,43 @@ class State:
                 events[stage] = self._event(stage, "needs_decision", "MATERIAL_UNAVAILABLE")
         return events | choices
 
-    def advance(self, decisions: Decisions, finish: bool = False, classify: bool = False) -> Turn:
-        """Resolve the current response. The host appends the returned events exactly once."""
-        events = decisions.events
-        origin = decisions._origin
-        if not origin or origin[0] is not self or origin[1] is not events or origin[2] is not decisions.priority:
-            raise rejected("STALE_DECISION", "Recompute decisions on the current verified snapshot.")
-        settled = any(e.stage == self.active and e.status != "facts_only" for e in events)
-        if not decisions.priority and not settled and (outcome := self._outcome(finish)):
-            events = self._ordered((outcome, *events))
+    def advance(self, proposals: Iterable[Proposal] = (), *, finish: bool = False, classify: bool = False) -> Turn:
+        """Check the current response against this state and issue one ordered event sequence."""
+        outcomes, choices, priority = self._decide(proposals, planning=False)
+        events = tuple(choices.values())
+        if not priority and self.active not in choices and (outcome := self._outcome(finish)):
+            events = (outcome, *events)
+        events = self._ordered(events)
         state = _fold(events, self.revision, self.budget, self.work, self) if events else self
-        if decisions.priority and not classify:
-            return Turn(events=events, next=decisions.priority, review_required=False)
         step = state.next()
-        rejected_selection = any(r.proposal.action == "select" for r in decisions.rejected)
-        if rejected_selection and not any(e.status == "active" for e in events) and step.targets:
-            refused = Step(stage=step.stage, reason="Selection refused")
-            return Turn(events=events, next=refused, review_required=False)
-        review = state._requires_review(step.stage, finish, classify)
-        if review:
-            if self.work.has_plan and not state.progress.explored:
-                events += (state._event("explore", "needs_decision", "NOT_VERIFIED"),)
-            step = Step(stage="audit", reason="Review the requested conclusion against the journal")
-        elif classify or (self.active == "audit" and step.stage == "audit"):
-            step = Step(stage="report", reason="FINISH_REQUIRED")
-        if step.stage != state.active and not any(
-            e.stage == step.stage and e.status == "needs_decision" for e in events
-        ):
-            events += (state._start(step),)
-        return Turn(events=self._ordered(events), next=step, review_required=review)
+        rejected_selection = any(
+            isinstance(r, Refusal) and r.proposal.action in {"select", "revisit"} for r in outcomes
+        )
+        review = False
+        if priority and not classify:
+            step = priority
+        elif rejected_selection and not any(e.status == "active" for e in events) and step.targets:
+            step = Step(stage=step.stage, reason="Selection refused")
+        else:
+            review = state._requires_review(step.stage, finish, classify)
+            if review:
+                if self.work.has_plan and not state.progress.explored:
+                    events += (state._event("explore", "needs_decision", "NOT_VERIFIED"),)
+                step = Step(stage="audit", reason="Review the requested conclusion against the journal")
+            elif classify or (self.active == "audit" and step.stage == "audit"):
+                step = Step(stage="report", reason="FINISH_REQUIRED")
+            if step.stage != state.active and not any(
+                e.stage == step.stage and e.status == "needs_decision" for e in events
+            ):
+                events += (state._start(step, self.position + len(events) + 1),)
+        return Turn(
+            outcomes=outcomes,
+            events=events,
+            priority=priority,
+            facts_only=state.facts_only,
+            next=step,
+            review_required=review,
+        )
 
     def _requires_review(self, stage: Stage, finish: bool, classify: bool) -> bool:
         if self.work.pending_actions or self.work.unread_changes or self.progress.questions:
@@ -469,7 +481,7 @@ class State:
             return self.finish("MATERIAL_UNAVAILABLE", status="needs_decision")
         if self.progress.sources is not None:
             return None
-        if self.work.pending_actions and not (stage == "explore" and self._new_question):
+        if self.work.pending_actions and stage not in _PLAN and not (stage == "explore" and self._new_question):
             return None
         if stage in _PLAN:
             if self._ready(stage):

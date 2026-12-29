@@ -8,8 +8,10 @@ def run():
         turn=1, sources_ready=True, criteria_ready=True, has_plan=True, design_ready=True, required=("hold", "count")
     )
     start = project((), revision="v3", budget=3, work=work)
-    plan = start.advance(start.plan())
-    assert plan.next.targets == ("hold", "count")
+    plan = start.plan()
+    planned = project(plan.events, revision="v3", budget=3, work=work)
+    execution = planned.advance()
+    assert execution.next.targets == ("hold", "count")
 
     receipt = Observation(
         kind="fact",
@@ -17,19 +19,19 @@ def run():
         ref="receipt",
         stage="execute",
         check="hold",
-        verifies=plan.next.targets,
+        verifies=execution.next.targets,
         revision="v3",
-        order=len(plan.events) + 1,
+        order=len(plan.events) + len(execution.events) + 1,
         turn=2,
         eligible=True,
     )
-    journal = (*plan.events, receipt)
+    journal = (*plan.events, *execution.events, receipt)
     state = project(journal, revision="v3", budget=2, work=work.model_copy(update={"turn": 2}))
     proposals = (
         Proposal(stage="explore", action="skip", check=None, reason="Only one reader exists."),
         Proposal(stage="report", action="skip", check=None, reason="Show just the receipts."),
     )
-    turn = state.advance(state.decide(proposals), finish=True)
+    turn = state.advance(proposals, finish=True)
     assert turn.review_required and turn.next.stage == "audit"
     journal += turn.events
 

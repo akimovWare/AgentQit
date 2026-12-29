@@ -15,31 +15,38 @@ uv run --frozen --offline python examples/autonomous/stage_decisions.py
 
 ## Plan and advance one turn
 
-Project a single authenticated run at a confirmed revision. Use
-`state.plan(proposals=())` when assessing materials, and
-`state.decide(proposals)` for a subsequent response. Pass the resulting
-`Decisions` to `state.advance(decisions, finish=False, classify=False)`.
-Append **only** the returned `Turn.events` in order. These include the
-accepted choices, local outcomes and entry into the next stage.
+Project one authenticated run at its confirmed revision. Call
+`state.plan(proposals=())` to record verified planning material without
+starting execution. For a response, call
+`state.advance(proposals=(), *, finish=False, classify=False)`.
+Both accept only sequences of `Proposal`. Append the returned events
+once in order, at the positions assigned by the host. Project again after
+each append. Neither method accepts a prior decision batch.
 
 ```python
 from qa_autonomous.sdk.stages import Observation, Work, project
 
 work = Work(turn=1, has_plan=True, sources_ready=True, criteria_ready=True,
             design_ready=True, required=("A", "B"))
-state = project((), revision="v3", budget=3, work=work)
-plan = state.advance(state.plan())
-assert plan.next.targets == ("A", "B")
-
+plan = project((), revision="v3", budget=3, work=work).plan()
+state = project(plan.events, revision="v3", budget=3, work=work)
+start = state.advance()
+assert start.next.targets == ("A", "B")
+journal = (*plan.events, *start.events)
 receipt = Observation(kind="fact", role="verification", stage="execute",
                       check="A", ref="receipt", revision="v3", turn=2,
-                      order=len(plan.events) + 1, eligible=True)
-state = project((*plan.events, receipt), revision="v3", budget=2,
+                      order=len(journal) + 1, eligible=True)
+state = project((*journal, receipt), revision="v3", budget=2,
                 work=work.model_copy(update={"turn": 2}))
-turn = state.advance(state.decide(()))
+turn = state.advance()
 assert (turn.next.stage, turn.next.targets) == ("execute", ("B",))
 assert not turn.review_required
 ```
+
+- `plan` returns `Decisions(outcomes, priority, events, facts_only)`.
+  `advance` returns `Turn` with the same fields plus `next` and
+  `review_required`. Only `Turn.events` contains the complete sequence for
+  that response, including the next stage entry.
 
 - `Turn.next` is a `Step(stage, reason, targets)`. The host verifies
   authorization for each target. A decision grants no permissions.
@@ -59,7 +66,7 @@ assert not turn.review_required
 
 | Start here | Responsibility |
 | --- | --- |
-| [`project` and `State`](../src/qa_autonomous/sdk/stages.py) | Project the verified journal once. Use `plan` or `decide`, then `advance` on the same state. |
+| [`project` and `State`](../src/qa_autonomous/sdk/stages.py) | Project the verified journal once. Use `plan` for materials and `advance` for a response. |
 | [Stage contracts](../src/qa_autonomous/sdk/stage_contracts.py) | Immutable inputs and outputs, imported through `qa_autonomous.sdk.stages`. |
 | [Basis selection](../src/qa_autonomous/sdk/basis.py) | Freshness, exact scope and duplicate references. |
 | [Audit](../src/qa_autonomous/feature/audit.py) and [Workflow](../src/qa_autonomous/feature/workflow.py) | Bind feature evidence and host review to the shared selection rules. |
@@ -113,8 +120,8 @@ Only `Proposal(stage, check, ref=None, action="select", reason=None)`
 crosses the model boundary. Use `Proposal.model_validate_json` on raw input.
 Stages are `sources`, `criteria`, `design`, `execute`, `explore`, `audit` and
 `report`. The available actions are `select`, `complete`, `needs_decision`,
-`skip` and `revisit`. To inspect a single choice, call
-`state.propose(proposal)`.
+`skip` and `revisit`. For one choice, call
+`state.advance((proposal,))`.
 
 `Decisions.outcomes` keeps a proposal or a `Refusal(proposal, reason)` at
 each input position. `accepted` and `rejected` provide filtered views.
@@ -132,7 +139,7 @@ obligations. The audit remains mandatory.
 from qa_autonomous.sdk.stages import Proposal
 
 brief = Proposal(stage="report", action="skip", check=None, reason="Use the receipts.")
-result = state.propose(brief)
+result = state.advance((brief,))
 assert "report" in result.facts_only
 ```
 
@@ -164,7 +171,7 @@ return without an earlier boundary for that stage. A projection cannot
 detect an omitted suffix. The host verifies completeness and atomically
 appends events only against the same journal position.
 
-A decision batch belongs to the exact state that issued it. After a reload
-or concurrent change, project the authenticated history again and recompute
-the proposals. A foreign or serialized batch raises `STALE_DECISION`.
-No automatic migration, synthetic revision or journal write occurs.
+After a reload or concurrent change, project the authenticated history
+again. Only raw proposals can enter a turn. A decision batch, serialized
+approval or fabricated stage event raises `INVALID_PROPOSAL`. Even a
+previously accepted proposal is checked against the new state.

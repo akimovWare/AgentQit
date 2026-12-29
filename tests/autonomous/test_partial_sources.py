@@ -688,7 +688,7 @@ async def test_selected_turn_and_workflow_issue_one_identical_synthetic_read(loc
     flow, expected = Workflow(audit=audit, budget=3).propose(choice, utc_now())
     work = Work(sources_ready=True, criteria_ready=True, design_ready=True, required=checks)
     state = project((), revision=audit.revision, budget=3, work=work)
-    turn = state.advance(state.propose(choice))
+    turn = state.advance((choice,))
     step = turn.next
     if reload:
         flow = Workflow.model_validate_json(flow.model_dump_json())
@@ -728,7 +728,7 @@ async def test_selected_execution_expires_when_its_own_receipt_arrives(local, re
         else Proposal(stage="execute", check=a)
     )
     state = replay()
-    turn = state.advance(state.propose(first))
+    turn = state.advance((first,))
     journal.extend(turn.events)
     assert replay().next().targets == turn.next.targets == (a,)
     observed = await observe(agent, host, task, audit, turn.next.targets)
@@ -748,9 +748,9 @@ async def test_selected_execution_expires_when_its_own_receipt_arrives(local, re
     )
     resumed = replay()
     assert resumed.next().targets == (b,)
-    refused = resumed.propose(Proposal(stage="execute", check=a))
-    assert not refused.accepted and not resumed.advance(refused).next.targets
-    second = resumed.advance(resumed.propose(Proposal(stage="execute", check=b)))
+    refused = resumed.advance((Proposal(stage="execute", check=a),))
+    assert not refused.accepted and not refused.next.targets
+    second = resumed.advance((Proposal(stage="execute", check=b),))
     assert second.next.targets == (b,)
     done = await observe(agent, host, task, observed, second.next.targets)
     assert [row.check for row in done.facts] == [a, b]

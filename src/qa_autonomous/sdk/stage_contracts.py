@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Literal, Self
 
-from pydantic import PrivateAttr, model_validator
+from pydantic import model_validator
 
 from qa_autonomous.sdk.basis import Basis
 from qa_autonomous.sdk.messages import Count, Id, Message, Positive, Text, UniqueJSON, rejected
@@ -125,9 +125,8 @@ class Refusal(Message):
 
 
 class Decisions(Message):
-    """Ephemeral result. Only the originating projection can advance it."""
+    """Ordered choices and host events for a single planning response."""
 
-    _origin: tuple[object, object, object] | None = PrivateAttr(default=None)
     outcomes: tuple[Proposal | Refusal, ...]
     priority: Step | None
     events: tuple[StageEvent, ...]
@@ -142,9 +141,8 @@ class Decisions(Message):
         return tuple(p for p in self.outcomes if isinstance(p, Refusal))
 
 
-class Turn(Message):
+class Turn(Decisions):
     """Append events once, then follow the selected work under host authority."""
 
-    events: tuple[StageEvent, ...]
     next: Step
     review_required: bool
