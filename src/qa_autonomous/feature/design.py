@@ -78,12 +78,11 @@ def _complete(feature: Feature, analysis: Analysis) -> list[Gap]:
     result.extend(Gap(reason="unexamined_requirement", ref=ref) for ref in sorted(requirements - refs))
     missing = {s.ref for s in feature.sources if s.unavailable}
     result.extend(Gap(reason="unavailable_source", ref=ref) for ref in sorted(missing))
-    pinned = {ref for obj in feature.objectives for ref, _ in obj.source_pins}
     if (
         feature.incomplete
-        or (missing and not pinned)
+        or (missing and not any(obj.source_pins for obj in feature.objectives))
         or not changes
-        or any(not s.excerpt.strip() for s in available if s.ref in refs | requirements | changes | pinned)
+        or any(not s.excerpt.strip() for s in available)
     ):
         result.append(Gap(reason="incomplete_sources", ref=feature.key))
     if analysis.questions:

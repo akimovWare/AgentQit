@@ -655,3 +655,19 @@ async def test_unassigned_check_in_a_mixed_plan_needs_every_confirmation_after_r
     assert recovered.next(utc_now()).targets == (b,)
     done = await observe(agent, host, fresh, recovered, (b,))
     assert done.facts[0] == checked.facts[0] and len(host.store.records()) == 2
+
+
+@pytest.mark.anyio
+async def test_whitespace_is_not_a_restored_contract_even_with_a_matching_pin(local):
+    agent, host = local
+    data = snapshot(available=True)
+    del data["objectives"][1]["source_pins"]
+    data["sources"][-1]["excerpt"] = "   "
+    host.feature = Feature.model_validate(data)
+    task = await agent.inspect("tickets")
+    pins = PINS | {"b": "r4"}
+    host.audit = plan(task, pins)
+    assert host.audit.next(utc_now()).stage == "sources"
+    with pytest.raises(RuntimeFailure):
+        await agent.execute("trial", task, pins=pins, observe=(task.design.proposal.cases[1].name,))
+    assert not host.store.records()

@@ -42,7 +42,8 @@ released = Objective(name="released", source="rule", capability="released", fact
 
 - The trusted snapshot reader verifies access and content. For unavailable
   material, supply the expected reference and revision, an empty excerpt and a
-  safe host reason code. Keep stale text out of the snapshot. A designer sees
+  safe host reason code. Whitespace alone cannot restore a source.
+  Keep stale text out of the snapshot. A designer sees
   only the marker for that input and cannot use it to ground an expectation.
 - Each nonempty `source_pins` list names every required input, including the
   objective's acceptance source and at least one change. References must be
