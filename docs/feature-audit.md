@@ -172,8 +172,11 @@ prerequisite pass was withdrawn. The report shows both the recorded
 outcome and the current prerequisite requirement. A new pass at 13 seconds
 cannot establish the prerequisite at 11 seconds.
 
-If the challenge withdraws the evidence used for exploration, the host
-must explore again or request an eligible skip. The optional probe stays
+Exploration requires a current journal record for the same binding or an
+eligible explicit skip. A challenge, expiry, removal or change of binding
+can invalidate the cited record. Retain the history and use a fresh
+`explore` observation or request a justified skip. An ordinary reading
+alone does not renew exploration credit. The optional probe stays
 optional. Other observations retain their original scope and weight.
 Continue through `next` and `review` again. If an external reviewer cannot respond, stop with
 `report(now, stop="AUDIT_UNAVAILABLE")`. Keep the challenged audit alongside

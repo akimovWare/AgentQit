@@ -174,7 +174,8 @@ async def run(directory: Path, *, budget: int = 12, partial: bool = False) -> Re
             audit = updated
         elif step.stage in {"execute", "explore"}:
             selected = step.targets
-            question = None
+            # Recheck the disputed cache behavior with the new binding and its own journal references.
+            question = "Does the first preview reflect the release?" if host.reproduce else None
             if step.stage == "explore":
                 if partial:
                     question = "Does a second counter offer the remaining seat?"

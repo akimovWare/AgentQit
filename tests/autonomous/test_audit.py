@@ -146,7 +146,7 @@ def test_only_the_disputed_target_reopens_and_the_original_report_survives():
     assert revised.facts == disputed.facts
     with pytest.raises(RuntimeFailure):
         revised.record(good.facts[0])
-    fixed = revised.record(evidence("one", "fresh", scope=revised.scope("one")))
+    fixed = revised.explore("Does the direct reader agree?", evidence("one", "fresh", scope=revised.scope("one")), NOW)
     assert fixed.report(NOW).verdict == "PASS"
     assert Report.model_validate_json(snapshot.model_dump_json()) == good.report(NOW)
     assert Audit.model_validate_json(fixed.model_dump_json()).report(NOW).text() == fixed.report(NOW).text()
@@ -607,8 +607,13 @@ def test_another_probe_is_allowed_after_rechecking_the_disputed_binding():
         repeated.explore("Can the first channel change?", followup, NOW)
     direct = probe.model_copy(update={"binding": digest("uncached-reader")})
     revised = repeated.revised(plan.model_copy(update={"targets": (TARGETS[0], direct)}))
+    assert revised.report(NOW).verdict == "INCONCLUSIVE" and revised.exploration is None
+    assert revised.next(NOW).stage == "explore" and revised.report(NOW).checks[1].evidence is None
+    skipped = revised.skip_exploration("The new reader is unavailable in this run.", NOW)
+    assert skipped.next(NOW).stage == "audit" and skipped.report(NOW).verdict == "PASS"
     confirmed = revised.record(evidence("two", "direct", scope=revised.scope("two")))
     assert confirmed.report(NOW).checks[1].verdict == "PASS"
+    assert confirmed.report(NOW).verdict == "INCONCLUSIVE" and confirmed.next(NOW).stage == "explore"
     done = confirmed.explore("Can the first channel change?", followup, NOW)
     assert done.next(NOW).stage == "audit" and done.review(NOW).stage == "report"
     assert done.report(NOW).verdict == "PASS"
@@ -630,3 +635,27 @@ def test_open_optional_probe_allows_new_independent_work_without_losing_the_disp
     assert report.next.stage == "design" and report.next.targets == ("two",)
     assert report.verdict == "INCONCLUSIVE" and report.checks[2].verdict == "PASS"
     assert report.checks[1].evidence == conflict and report.checks[1].redundant == ("match",)
+
+
+@pytest.mark.parametrize("change", ["expired", "removed", "unverified"])
+def test_exploration_needs_a_current_witness_or_an_eligible_skip(change):
+    probe = TARGETS[1].model_copy(update={"mandatory": False})
+    plan = PLAN.model_copy(update={"targets": (TARGETS[0], probe)})
+    ready = plan.record(evidence("one", "first", observed_at=EARLY))
+    extra = evidence("two", "adjacent", scope=plan.scope("two"), observed_at=EARLY, valid_until=NOW)
+    done = ready.explore("Does the other reader agree?", extra, EARLY)
+    assert done.report(EARLY).verdict == "PASS"
+    at = EARLY
+    if change == "expired":
+        at = NOW
+    elif change == "removed":
+        done = done.revised(plan.model_copy(update={"targets": TARGETS[:1]}))
+        assert done.exploration is None
+    else:
+        done = done.model_copy(update={"exploration": "Unverified observation [unknown]"})
+    report = done.report(at)
+    assert report.verdict == "INCONCLUSIVE" and report.exploration is None
+    assert report.checks[0].evidence == ready.facts[0]
+    assert done.next(at).stage == done.review(at).stage == "explore"
+    skipped = done.skip_exploration("This fixture has no other independent reader.", at)
+    assert skipped.next(at).stage == "audit" and skipped.report(at).verdict == "PASS"

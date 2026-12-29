@@ -260,6 +260,23 @@ class Audit(Message):
         """Match only the trailing journal reference appended by explore()."""
         return self.exploration is not None and self.exploration.endswith(f" [{ref}]")
 
+    def _exploration_at(self, now: Stamp) -> str | None:
+        """Credit an explicit skip or an active, scoped journal observation."""
+        if not self.exploration:
+            return None
+        if self.exploration.startswith("Skipped: ") and self.exploration.removeprefix("Skipped: ").strip():
+            return self.exploration
+        for fact in reversed(self.facts):
+            if (
+                self._explored(fact.refs[0])
+                and fact.refs[0] not in self.retired
+                and fact.scope == self._scope(fact.check)
+                and fact.observed_at <= now < fact.valid_until
+                and fact.substantive
+            ):
+                return self.exploration
+        return None
+
     def revised(self, plan: Self) -> Self:
         """Retain history across a redesign. Only unchanged bindings can use old evidence."""
         if plan.run != self.run or plan.facts:
@@ -274,6 +291,8 @@ class Audit(Message):
             required.update(g.ref for g in self.gaps if g.reason == "MISSING_MANDATORY_CHECK")
             gaps.extend(Gap(reason="MISSING_MANDATORY_CHECK", ref=k) for k in sorted(required - remaining))
         exploration = self.exploration if same and set(plan.sources) == set(self.sources) else None
+        if any(self._explored(ref) for ref in retired):
+            exploration = None
         if (
             exploration
             and exploration.startswith("Skipped:")
@@ -304,7 +323,7 @@ class Audit(Message):
             raise rejected("EXPLORATION_REASON_REQUIRED")
         if self.review(now).stage != "explore" or any(
             (row.target.mandatory and row.verdict != "PASS")
-            or (row.evidence is not None and row.verdict == "INCONCLUSIVE")
+            or (row.evidence is not None and row.verdict == "INCONCLUSIVE" and row.reason != "STALE_EVIDENCE")
             for row in self._coverage(now)
         ):
             raise rejected("EXPLORATION_NOT_READY")
@@ -441,7 +460,7 @@ class Audit(Message):
             return Step(stage="execute", reason="Collect independent observations", targets=pending)
         if not self.facts and (step := self._planning()):
             return step
-        if not self.exploration and any(r.verdict == "PASS" for r in rows):
+        if not self._exploration_at(now) and any(r.verdict == "PASS" for r in rows):
             return Step(
                 stage="explore",
                 reason="Investigate an adjacent risk or explain the omission",
@@ -454,7 +473,12 @@ class Audit(Message):
         probe = next((f for f in reversed(self.facts) if self._explored(f.refs[0])), None)
         if probe:
             for row in rows:
-                if row.verdict == "INCONCLUSIVE" and row.evidence and row.evidence.scope == probe.scope:
+                if (
+                    row.verdict == "INCONCLUSIVE"
+                    and row.reason != "STALE_EVIDENCE"
+                    and row.evidence
+                    and row.evidence.scope == probe.scope
+                ):
                     return row.target.check
         return None
 
@@ -472,7 +496,7 @@ class Audit(Message):
         gaps.extend(g.ref for g in self.gaps)
         if gaps:
             return Step(stage="design", reason="Resolve evidence gaps", targets=tuple(dict.fromkeys(gaps)))
-        if not self.exploration and any(r.verdict == "PASS" for r in rows):
+        if not self._exploration_at(now) and any(r.verdict == "PASS" for r in rows):
             return self.next(now)
         return Step(stage="report", reason="All mandatory checks have conclusive evidence")
 
@@ -521,7 +545,7 @@ class Audit(Message):
             checks=rows,
             gaps=tuple(gaps),
             questions=self.questions,
-            exploration=self.exploration,
+            exploration=self._exploration_at(now),
             next=decision,
             stop=stop,
             history=self.facts,
