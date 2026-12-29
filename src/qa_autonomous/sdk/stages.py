@@ -138,12 +138,14 @@ class State:
         step = self.progress.next()
         if step.stage == "sources":
             return step
-        if self.active == "explore" and self.work.pending_actions:
+        if self.active == "explore" and self.work.pending_actions and not self._new_question:
             return Step(stage="explore", reason="Await the exploratory observations")
         current = self.latest.get(self.active)
         if current and current.status == "reopened":
             return current.step()
         if step.stage == "audit":
+            if self.work.has_plan and not self.progress.explored and (self.work.blocked or self.work.inapplicable):
+                return Step(stage="explore", reason="Record an exploration outcome or its limitation")
             review = self.progress.next(review=True)
             audit = self.latest.get("audit")
             if review.stage != "report":
@@ -154,7 +156,11 @@ class State:
                 and audit.status == "completed"
                 and all(e.order <= audit.order for e in self.latest.values() if e.stage != "report")
             ):
-                return Step(stage="report", reason="No applicable test target") if self.work.inapplicable else review
+                if self.work.inapplicable:
+                    return Step(stage="report", reason="No applicable test target")
+                if self.work.blocked or self.work.design_gaps or "needs_decision" in self.statuses.values():
+                    return Step(stage="report", reason="Report unresolved obligations")
+                return review
         return step
 
     def _event(
@@ -204,12 +210,14 @@ class State:
             raise rejected("MATERIAL_UNAVAILABLE")
         elif stage in {"design", "execute", "explore"} and not (work.required or work.no_target):
             raise rejected("NO_CHECKS")
-        elif work.pending_actions:
+        elif work.pending_actions and stage not in _PLAN and not (stage == "explore" and self._new_question):
             raise rejected("OPEN_OBLIGATIONS")
         elif not self._ready(stage):
             if stage == "explore":
                 return self._event(stage, "needs_decision", "NOT_VERIFIED")
             raise rejected("OPEN_OBLIGATIONS")
+        if stage == "explore" and self._discovery and self._discovery.eligible:
+            ref = self._discovery.ref
         return self._event(stage, "completed", reason, ref=ref)
 
     def _ready(self, stage: Stage) -> bool:
@@ -218,27 +226,34 @@ class State:
             return progress.sources is None
         if stage == "audit":
             return work.audit_ready
+        if stage == "explore":
+            return bool(self._discovery and (progress.passed or self._new_question))
         if work.inapplicable:
             return not progress.questions
-        if stage == "explore":
-            return bool(progress.passed and self._discovery)
         if not work.criteria_ready:
             return False
         if stage == "criteria":
             return True
         if not work.has_plan or not work.required or not work.design_ready or work.design_gaps:
             return False
-        return stage == "design" or not (progress.gaps or progress.pending or progress.questions)
+        return stage == "design" or not (work.blocked or progress.pending or progress.questions)
 
     @cached_property
     def _discovery(self) -> Observation | None:
         boundary = self.latest.get("explore")
+        found = None
         for observation in reversed(self.observations.values()):
             if boundary and observation.order <= boundary.order:
                 break
             if observation.stage == "explore":
-                return observation
-        return None
+                if observation.kind == "question" and observation.eligible:
+                    return observation
+                found = found or observation
+        return found
+
+    @property
+    def _new_question(self) -> bool:
+        return bool(self._discovery and self._discovery.kind == "question" and self._discovery.eligible)
 
     def _skip(self, stage: Stage, reason: str) -> StageEvent:
         progress = self.progress
@@ -289,7 +304,7 @@ class State:
         choice = select(proposal, self.next(), visited=status == "reopened", bases=bases)
         reason = choice.reason
         if proposal.ref and self.observations[proposal.ref].kind == "question":
-            reason = f"New question {proposal.ref}: {reason}"[:500]
+            reason = f"New question {proposal.ref}. {reason}"[:500]
         return self._event(
             stage, "reopened" if proposal.ref else "active", reason, check=proposal.check, ref=proposal.ref
         )
@@ -378,7 +393,11 @@ class State:
         step = state.next()
         ready = finish and not (self.work.pending_actions or self.work.unread_changes or state.progress.questions)
         limited = any(e.status == "needs_decision" for e in events)
-        if ready and (limited or (not state.progress.pending and step.stage in {"audit", "report"})):
+        if (
+            ready
+            and step.stage != "explore"
+            and (limited or (not state.progress.pending and step.stage in {"audit", "report"}))
+        ):
             step = Step(stage="audit", reason="Review the requested conclusion against the journal")
         elif classify:
             step = Step(stage="report", reason="CLASSIFICATION_ONLY")
@@ -388,7 +407,9 @@ class State:
 
     def _outcome(self, finish: bool) -> StageEvent | None:
         stage = self.active
-        if self.work.pending_actions or self.progress.sources is not None:
+        if self.progress.sources is not None:
+            return None
+        if self.work.pending_actions and not (stage == "explore" and self._new_question):
             return None
         if stage in _PLAN:
             if self._ready(stage):
@@ -492,8 +513,6 @@ def _coverage(
     questions = [o for o in observations if o.eligible and o.kind == "question"]
     if work.unread_changes or not work.sources_ready:
         return Progress(sources=work.unread_changes, questions=bool(questions))
-    if work.inapplicable and not questions:
-        return Progress()
     verified = {
         target: o.order
         for o in observations
@@ -503,9 +522,8 @@ def _coverage(
     for check in work.blocked:
         verified.pop(check, None)
     missing = tuple(check for check in work.required if check not in verified)
-    design = work.design_gaps if work.design_gaps and "design" not in resumed else None
-    if work.has_plan and not (work.design_ready and work.required) and "design" not in resumed:
-        design = work.design_gaps
+    unbound = work.has_plan and not work.inapplicable and not (work.design_ready and work.required)
+    design = work.design_gaps if (unbound or work.design_gaps) and "design" not in resumed else None
     exploration = latest.get("explore")
     explored = bool(
         exploration
@@ -514,16 +532,16 @@ def _coverage(
         and exploration.order > resumed.get("execute", 0)
     )
     follow_up = tuple(o.ref for o in questions if o.stage == "explore")
-    actionable = (check for check in missing if check not in work.blocked)
+    actionable = tuple(check for check in missing if check not in work.blocked)
     pending = tuple(dict.fromkeys((*actionable, *work.pending_actions, *follow_up)))
     return Progress(
-        criteria=None if work.criteria_ready else (),
+        criteria=None if work.criteria_ready or work.inapplicable else (),
         design=design,
         questions=bool(questions),
         pending=pending if work.design_ready or not work.has_plan else (),
         observed=bool(verified) and design is None,
-        gaps=missing,
+        gaps=actionable,
         passed=tuple(k for k in work.required if k in verified) if work.has_plan else (),
         explored=explored,
-        skip_blocked=bool(pending or work.design_gaps),
+        skip_blocked=bool(pending or work.design_gaps or work.blocked),
     )

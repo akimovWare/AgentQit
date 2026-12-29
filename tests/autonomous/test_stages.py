@@ -426,7 +426,7 @@ def test_unavailable_checks_are_neither_evidence_nor_future_work():
     state = view(READ, required=("A", "B"), blocked=("B",), active="execute")
     turn = state.advance(state.propose(SKIP), finish=True)
     assert turn.events[0].status == "needs_decision"
-    assert turn.next.stage == "audit" and turn.review_required
+    assert turn.next.stage == "explore" and not turn.review_required
     partial = view(READ, required=("A", "B", "C"), blocked=("B",), active="execute")
     assert partial.next().targets == ("C",)
 
@@ -447,3 +447,52 @@ def test_decisions_are_bound_to_the_actual_snapshot_before_any_event_is_emitted(
         valid.advance(decisions.model_copy(update={"events": ()}))
     with pytest.raises(RuntimeFailure):
         valid.advance(type(decisions).model_validate_json(decisions.model_dump_json()))
+
+
+def test_explicit_and_implicit_planning_use_the_same_verified_facts_during_an_action():
+    state = view(active=None, pending_actions=("read",))
+    design = COMPLETE.model_copy(update={"stage": "design"})
+    explicit = state.plan((design,))
+    assert explicit.accepted == (design,)
+    assert [e.status for e in explicit.events] == [e.status for e in state.plan().events] == ["completed"] * 3
+
+
+@pytest.mark.parametrize("facts", [{"blocked": ("A",)}, {"no_target": True, "required": ()}])
+def test_a_plan_still_requires_an_exploration_decision_without_a_verification(facts):
+    state = view(active="execute", has_plan=True, **facts)
+    turn = state.advance(state.decide(()), finish=True)
+    assert turn.next.stage == "explore" and not turn.review_required
+    probe = view(*turn.events, active=None, **facts)
+    done = probe.advance(probe.decide(()), finish=True)
+    assert done.events[0].status == "needs_decision" and done.review_required
+
+
+def test_new_question_outranks_an_action_but_an_old_discovery_cannot_be_reused():
+    risk = RISK.model_copy(update={"stage": "explore"})
+    state = view(READ, risk, active="explore", pending_actions=("read",))
+    turn = state.advance(state.decide(()))
+    assert turn.next.stage == "execute" and turn.events[0].ref == risk.ref
+    resumed = StageEvent(stage="explore", status="resumed", order=6, turn=4, revision="v1", reason="Try again")
+    probe = view(READ, risk, resumed, active=None, turn=4, pending_actions=("read",))
+    assert probe.advance(probe.decide(())).next.stage == "explore"
+    assert probe._discovery is None
+
+
+def test_no_plan_audit_response_can_request_review_without_any_reads():
+    state = view(active="execute", required=(), has_plan=False)
+    first = state.advance(state.decide(()))
+    audit = view(*first.events, active=None, required=(), has_plan=False)
+    final = audit.advance(audit.decide(()), finish=True, classify=True)
+    assert final.review_required and final.next.stage == "audit" and not final.next.targets
+
+
+def test_summary_survives_priority_and_a_duplicate_return_keeps_its_refusal_on_replay():
+    state = view(DESIGN, READ, active="execute")
+    request = RETURN.model_copy(update={"ref": "f"})
+    decisions = state.decide((COMPLETE, BRIEF, request, request))
+    assert decisions.accepted == (BRIEF, request)
+    assert [r.reason for r in decisions.rejected] == ["SUPERSEDED_BY_REVISIT", "DUPLICATE_PROPOSAL"]
+    turn = state.advance(decisions)
+    replayed = view(DESIGN, READ.model_copy(update={"eligible": False}), *turn.events, active=None)
+    assert replayed.statuses["design"] == "reopened" and replayed.facts_only == {"report"}
+    assert not replayed.bases("design", "A")
