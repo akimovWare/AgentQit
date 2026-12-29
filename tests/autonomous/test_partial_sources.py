@@ -14,9 +14,10 @@ from qa_autonomous.feature.audit_inputs import collect, from_feature
 from qa_autonomous.feature.design import TableDesigner, observable_cases
 from qa_autonomous.feature.fixtures import State, Transition
 from qa_autonomous.feature.runner import Executor
-from qa_autonomous.feature.workflow import Proposal, Review, Workflow
+from qa_autonomous.feature.workflow import Basis, Proposal, Review, Workflow
 from qa_autonomous.sdk.design import Feature, Gap, Scenario, Value
 from qa_autonomous.sdk.messages import digest, utc_now
+from qa_autonomous.sdk.stages import Observation, StageEvent, Work, project
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.evidence import EvidenceScope, RunStore
 
@@ -671,3 +672,130 @@ async def test_whitespace_is_not_a_restored_contract_even_with_a_matching_pin(lo
     with pytest.raises(RuntimeFailure):
         await agent.execute("trial", task, pins=pins, observe=(task.design.proposal.cases[1].name,))
     assert not host.store.records()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("reload", [False, True])
+async def test_selected_turn_and_workflow_issue_one_identical_synthetic_read(local, index, reload):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot(available=True))
+    task = await agent.inspect("tickets")
+    audit = plan(task, PINS | {"b": "r4"})
+    checks = audit.next(utc_now()).targets
+    assert len(checks) == 2
+    choice = Proposal(stage="execute", check=checks[index])
+    flow, expected = Workflow(audit=audit, budget=3).propose(choice, utc_now())
+    work = Work(sources_ready=True, criteria_ready=True, design_ready=True, required=checks)
+    state = project((), revision=audit.revision, budget=3, work=work)
+    turn = state.advance((choice,))
+    step = turn.next
+    if reload:
+        flow = Workflow.model_validate_json(flow.model_dump_json())
+        journal = [StageEvent.model_validate_json(e.model_dump_json()) for e in turn.events]
+        step = project(journal, revision=audit.revision, budget=3, work=work).next()
+    assert step.targets == flow.next(utc_now()).targets == expected.targets == (checks[index],)
+    updated = await observe(agent, host, task, audit, step.targets)
+    assert len(updated.facts) == len(host.store.records()) == 1
+    assert updated.facts[0].check == checks[index]
+    continued = flow.update(updated, utc_now())
+    assert Workflow.model_validate_json(continued.model_dump_json()).next(utc_now()).targets == (checks[1 - index],)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("revisit", [False, True])
+async def test_selected_execution_expires_when_its_own_receipt_arrives(local, revisit):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot(available=True))
+    task = await agent.inspect("tickets")
+    audit = plan(task, PINS | {"b": "r4"})
+    a, b = audit.next(utc_now()).targets
+    work = Work(turn=2, sources_ready=True, criteria_ready=True, design_ready=True, required=(a, b))
+    journal = []
+
+    def replay():
+        saved = (type(e).model_validate_json(e.model_dump_json()) for e in journal)
+        return project(saved, revision=audit.revision, budget=3, work=work)
+
+    if revisit:
+        journal.append(replay().start())
+        journal.append(
+            Observation(kind="fact", ref="detail", check=a, revision=audit.revision, order=2, turn=2, eligible=True)
+        )
+    first = (
+        Proposal(stage="execute", check=a, action="revisit", ref="detail")
+        if revisit
+        else Proposal(stage="execute", check=a)
+    )
+    state = replay()
+    turn = state.advance((first,))
+    journal.extend(turn.events)
+    assert replay().next().targets == turn.next.targets == (a,)
+    observed = await observe(agent, host, task, audit, turn.next.targets)
+    assert len(host.store.records()) == 1
+    work = work.model_copy(update={"turn": 3})
+    journal.append(
+        Observation(
+            kind="fact",
+            role="verification",
+            ref=observed.facts[0].refs[0],
+            check=a,
+            revision=audit.revision,
+            order=len(journal) + 1,
+            turn=3,
+            eligible=True,
+        )
+    )
+    resumed = replay()
+    assert resumed.next().targets == (b,)
+    refused = resumed.advance((Proposal(stage="execute", check=a),))
+    assert not refused.accepted and not refused.next.targets
+    second = resumed.advance((Proposal(stage="execute", check=b),))
+    assert second.next.targets == (b,)
+    done = await observe(agent, host, task, observed, second.next.targets)
+    assert [row.check for row in done.facts] == [a, b]
+    assert len(host.store.records()) == 2
+
+
+@pytest.mark.anyio
+async def test_delayed_receipt_only_satisfies_the_accepted_reread(local):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot(available=True))
+    task = await agent.inspect("tickets")
+    audit = plan(task, PINS | {"b": "r4"})
+    start, first, observed, second, end = [f"2026-03-16T00:00:{s}Z" for s in (10, 15, 16, 17, 25)]
+    a, b = audit.next(start).targets
+
+    async def read(flow, step):
+        host.audit = flow.audit
+        return (await agent.execute(flow.audit.run, task, observe=step.targets, pins=dict(flow.audit.pins))).result
+
+    def apply(flow, result, at, now):
+        def verify(scope, reading):
+            assert host.verify(scope, reading)
+            return at, end
+
+        recorded = collect(flow.audit, task, result, oracle=host.oracle, verify=verify, now=now)
+        return flow.update(recorded, now)
+
+    flow = Workflow(audit=audit, budget=10)
+    for check in (a, b):
+        flow, step = flow.propose(Proposal(stage="execute", check=check), start)
+        flow = apply(flow, await read(flow, step), start, start)
+    basis = Basis(kind="fact", ref="one", check=a, revision=audit.revision, order=3, eligible=True)
+    requested, step = flow.context(basis).propose(Proposal(stage="execute", check=a, ref="one"), first)
+    late = await read(requested, step)
+    waiting = requested.context(basis.model_copy(update={"order": 4, "ref": "two"}))
+    restored = Workflow.model_validate_json(waiting.model_dump_json())
+    repeat = Proposal(stage="execute", check=a, ref="two")
+    with pytest.raises(RuntimeFailure) as error:
+        restored.propose(repeat, second)
+    assert error.value.code == "RECHECK_PENDING" and len(host.store.records()) == 3
+    assert restored.bases(a, second, stage="execute") == ("two",)
+    answered = apply(restored, late, observed, second)
+    renewed, _ = answered.propose(repeat, second)
+    resumed = Workflow.model_validate_json(renewed.model_dump_json())
+    assert resumed.next(second).targets == (a,)
+    assert apply(resumed, late, observed, second).report(second).verdict == "INCONCLUSIVE"
+    with pytest.raises(RuntimeFailure):
+        resumed.audit.skip_exploration("No further reader.", second)

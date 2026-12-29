@@ -7,17 +7,14 @@ import math
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Literal, Self
 
-from qa_autonomous.feature.audit import Audit, Evidence, Report, Stage, Step
-from qa_autonomous.sdk.basis import Basis, fresh_bases, fresh_basis
+from qa_autonomous.feature.audit import Audit, Evidence, Report
+from qa_autonomous.sdk.basis import Basis, fresh_bases
+from qa_autonomous.sdk.basis import fresh_basis as fresh_basis
 from qa_autonomous.sdk.design import Fingerprint
 from qa_autonomous.sdk.messages import Count, Id, Message, Stamp, Text, UniqueJSON, digest, rejected, utc_now
+from qa_autonomous.sdk.stages import Proposal as Proposal
+from qa_autonomous.sdk.stages import Stage, Step, reread, restore_selection, select
 from qa_runtime.errors import RuntimeFailure
-
-
-class Proposal(UniqueJSON, Message):
-    stage: Stage
-    check: Id | None
-    ref: Id | None = None
 
 
 class Objection(Message):
@@ -92,6 +89,7 @@ class Workflow(Message):
     approved: Fingerprint | None = None
     decisions: tuple[tuple[Stage, Count], ...] = ()
     discoveries: tuple[_Discovery, ...] = ()
+    selection: Step | None = None
 
     def _order(self, observations: int) -> int:
         for item in reversed(self.discoveries):
@@ -208,7 +206,12 @@ class Workflow(Message):
             positions["design"] = self.position
         if audit.exploration and audit.exploration != old.exploration:
             positions["explore"] = self._order(len(audit.facts))
-        updated = self.model_copy(update={"audit": audit, "decisions": tuple(positions.items()), "approved": None})
+        selected = self.selection
+        if selected and (audit.context != old.context or any(f.check in selected.targets for f in added)):
+            selected = None
+        updated = self.model_copy(
+            update={"audit": audit, "decisions": tuple(positions.items()), "approved": None, "selection": selected}
+        )
         if repeat and self.approved and self.report(now).stop is None:
             return updated.model_copy(update={"approved": _snapshot(updated.report(now))})
         return updated
@@ -253,33 +256,43 @@ class Workflow(Message):
             screen = self.report(now)
             if screen.next.stage != "report" or screen.stop != "REVIEW_INCOMPLETE":
                 return screen.next
-        return step
+        return restore_selection(step, self.selection)
 
     def propose(self, proposal: Proposal, now: Stamp) -> tuple[Self, Step]:
         """Narrow a ready step or revisit a check once. No operation is dispatched."""
         step = self.next(now)
         if not self.budget:
             return self, step
-        stage, check, ref = proposal.stage, proposal.check, proposal.ref
-        if stage in {"audit", "report"}:
-            raise rejected("HOST_DECISION_REQUIRED")
         positions = self._boundaries()
-        if ref is not None and not fresh_basis(
-            ref, self._events(check, now), check=check, revision=self.audit.revision, after=positions.get(stage)
-        ):
-            raise rejected("FRESH_BASIS_REQUIRED")
-        if stage == "explore" and stage in positions and ref is None:
-            raise rejected("FRESH_BASIS_REQUIRED")
-        revisit = ref and stage in {"explore", "design"} and step.stage in {"criteria", "audit", "report", "explore"}
-        if not revisit and (stage != step.stage or (check not in step.targets if check else bool(step.targets))):
-            raise rejected("STEP_NOT_AVAILABLE")
-        audit = self.audit.reopen_exploration(check, now) if revisit else self.audit
-        positions[stage] = self.position
-        reason = f"Investigate {ref}" if ref else step.reason
-        updated = self.model_copy(
-            update={"audit": audit, "decisions": tuple(positions.items()), "budget": self.budget - 1, "approved": None}
+        stage, check = proposal.stage, proposal.check
+        target = reread(stage, check, proposal.ref)
+        row = next((r for r in self.audit.report(now).checks if r.target.check == target), None) if target else None
+        choice = select(
+            proposal,
+            step,
+            pending=bool(
+                row and row.verdict == "INCONCLUSIVE" and any(target in c.affected for c in self.audit.challenges)
+            ),
+            visited=stage in positions,
+            bases=self.bases(check, now, stage=stage) if proposal.ref else (),
         )
-        return updated, Step(stage=stage, targets=(check,) if check else (), reason=reason)
+        audit = self.audit.reopen_exploration(check, now) if proposal.ref else self.audit
+        if target:
+            if row and row.verdict == "PASS" and row.evidence:
+                audit = audit.challenge(target, row.evidence.refs[0], choice.reason, now)
+            elif target not in step.targets or step.stage != "execute":
+                raise rejected("STEP_NOT_AVAILABLE")
+        positions[stage] = self.position
+        updated = self.model_copy(
+            update={
+                "audit": audit,
+                "decisions": tuple(positions.items()),
+                "budget": self.budget - 1,
+                "approved": None,
+                "selection": choice,
+            }
+        )
+        return updated, choice
 
     def report(self, now: Stamp) -> Report:
         steps = tuple(

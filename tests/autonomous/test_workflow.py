@@ -494,3 +494,115 @@ def test_repeat_failure_answers_the_question_without_replacing_the_first_failure
     assert report.questions == (() if verdict == "FAIL" else (Q,))
     assert report.verdict == "FAIL" and report.checks[0].evidence == defect
     assert report.history[-1] == answer
+
+
+def test_model_cannot_supply_a_blank_reason_to_workflow_or_the_stage_sdk():
+    from qa_autonomous.sdk.stages import Work, project
+
+    request = Proposal(stage="execute", check="A", reason="   ")
+    flow = Workflow(audit=PLAN, budget=1)
+    work = Work(sources_ready=True, criteria_ready=True, design_ready=True, required=("A", "B"))
+    state = project((), revision=PLAN.revision, budget=1, work=work)
+    assert denied(flow, request) == state.advance((request,)).rejected[0].reason == "REASON_REQUIRED"
+
+
+def test_workflow_and_projection_keep_a_requested_read_open_after_restart():
+    from qa_autonomous.sdk.stages import Observation, StageEvent, Work, project
+
+    flow, _ = Workflow(audit=PLAN, budget=8).propose(Proposal(stage="execute", check="A"), NOW)
+    flow = flow.update(READY, NOW).context(F)
+    request = Proposal(stage="execute", action="revisit", check="A", ref="F")
+    flow, step = flow.propose(request, NOW)
+    flow = resume(flow)
+    history = (
+        StageEvent(stage="execute", status="active", check="A", revision="v1", order=1, turn=1, reason="Selected"),
+        Observation(
+            kind="fact",
+            ref="receipt",
+            check="A",
+            revision="v1",
+            order=2,
+            turn=1,
+            eligible=True,
+            role="verification",
+            verifies=("A", "B"),
+        ),
+        Observation(**F.model_dump(), turn=2),
+    )
+    work = Work(turn=2, required=("A", "B"), sources_ready=True, criteria_ready=True, design_ready=True)
+    state = project(history, revision="v1", budget=8, work=work)
+    turn = state.advance((request,))
+    restored = project((*history, *turn.events), revision="v1", budget=7, work=work)
+    assert flow.next(NOW).targets == restored.next().targets == step.targets == ("A",)
+    assert flow.next(NOW).stage == restored.next().stage == "execute"
+    assert flow.report(NOW).verdict == "INCONCLUSIVE"
+    assert flow.report(NOW).checks[1].verdict == "PASS"
+    with pytest.raises(RuntimeFailure):
+        flow.audit.skip_exploration("Nothing more", NOW)
+    assert denied(flow, request) == restored.advance((request,)).rejected[0].reason == "FRESH_BASIS_REQUIRED"
+    fresh = flow.audit.record(fact("A", "new", observed_at=LATER))
+    done = resume(flow.update(fresh, LATER))
+    assert done.next(LATER).stage == "explore"
+    assert done.audit.skip_exploration("Only one reader", LATER).report(LATER).verdict == "PASS"
+
+
+def test_automatic_entry_and_exploration_selection_have_different_replay_semantics():
+    from qa_autonomous.sdk.stages import Observation, StageEvent, Work, project
+
+    work = Work(turn=1, sources_ready=True, criteria_ready=True, design_ready=True, required=("A",))
+    reading = Observation(**F.model_dump(), turn=1, role="verification")
+    state = project((reading,), revision="v1", budget=5, work=work)
+    history = reading, state.start()
+    state = project(history, revision="v1", budget=5, work=work)
+    request = proposal(None)
+    turn = state.advance((request,))
+    selected = StageEvent.model_validate_json(turn.events[0].model_dump_json())
+    restored = project((*history, selected), revision="v1", budget=4, work=work)
+    flow, _ = Workflow(audit=READY, budget=5).propose(request, NOW)
+    assert denied(resume(flow), request) == restored.advance((request,)).rejected[0].reason == "FRESH_BASIS_REQUIRED"
+    new = F.model_copy(update={"order": 6, "ref": "later"})
+    fresh = project((*history, selected, Observation(**new.model_dump(), turn=1)), revision="v1", budget=4, work=work)
+    assert fresh.advance((proposal("later"),)).accepted
+    assert resume(flow).context(new).propose(proposal("later"), NOW)[1].targets == ("A",)
+
+
+@pytest.mark.parametrize("second,accepted", [(12, False), (15, False), (16, True)])
+def test_requested_read_after_restart_requires_observation_strictly_after_the_request(second, accepted):
+    flow, _ = Workflow(audit=PLAN, budget=6).propose(Proposal(stage="execute", check="A"), NOW)
+    flow = flow.update(SKIPPED, NOW).context(F)
+    selected, _ = flow.propose(Proposal(stage="execute", check="A", ref="F", action="revisit"), LATER)
+    restored = resume(selected)
+    stamp = f"2026-03-16T00:00:{second:02d}Z"
+    decision_time = "2026-03-16T00:00:17Z"
+    receipt = fact("A", "other-receipt", observed_at=stamp)
+    recorded = restored.audit.record(receipt)
+    assert (recorded is not restored.audit) is accepted
+    current = resume(restored.update(recorded, decision_time))
+    assert current.report(decision_time).checks[1].verdict == "PASS"
+    if accepted:
+        done = current.audit.skip_exploration("No further reader.", decision_time)
+        assert current.update(done, decision_time).report(decision_time).verdict == "PASS"
+    else:
+        assert current.next(decision_time).targets == ("A",)
+        with pytest.raises(RuntimeFailure):
+            current.audit.skip_exploration("No further reader.", decision_time)
+
+
+def test_recheck_pending_refuses_a_second_request_and_preserves_independent_obligations():
+    flow, _ = Workflow(audit=PLAN, budget=10).propose(Proposal(stage="execute", check="A"), NOW)
+    flow = flow.update(READY, NOW).context(F)
+    first, _ = flow.propose(Proposal(stage="execute", check="A", ref="F"), LATER)
+    waiting = resume(first.context(F.model_copy(update={"order": 4, "ref": "later"})))
+    at = "2026-03-16T00:00:17Z"
+    assert denied(waiting, Proposal(stage="execute", check="A", ref="later"), at) == "RECHECK_PENDING"
+    assert waiting.bases("A", at, stage="execute") == ("later",)
+    assert len(waiting.audit.challenges) == 1
+    other = waiting.context(F.model_copy(update={"check": "B", "order": 5, "ref": "other"}))
+    both, _ = other.propose(Proposal(stage="execute", check="B", ref="other"), at)
+    after = "2026-03-16T00:00:18Z"
+    b = resume(both).audit.record(fact("B", "again-b", observed_at=after))
+    pending = resume(both.update(b, after))
+    assert pending.next(after).targets == ("A",)
+    assert pending.report(after).verdict == "INCONCLUSIVE"
+    with pytest.raises(RuntimeFailure):
+        pending.audit.skip_exploration("No other reader", after)

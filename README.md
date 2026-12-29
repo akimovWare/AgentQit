@@ -46,6 +46,18 @@ the first observation. In the [review workflow](docs/qa-workflow.md),
 a local reviewer challenges one result. Only that counter is read again
 after restart.
 
+### Embed a QA turn in your own host
+
+Start with [`qa_autonomous.sdk.stages.project`](src/qa_autonomous/sdk/stages.py).
+It accepts verified events and returns the state for one decision.
+The [short example](examples/autonomous/stage_decisions.py) plans two checks,
+uses one receipt and resumes at independent review. See the
+[SDK guide](docs/stage-decisions.md) for the trust boundary and file map.
+
+```sh
+uv run --frozen --offline python examples/autonomous/stage_decisions.py
+```
+
 ## Why AgentQit
 
 - **Load project knowledge on demand.** The agent searches your operation catalog

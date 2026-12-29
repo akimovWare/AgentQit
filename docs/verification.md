@@ -22,8 +22,9 @@ stale and changed references, credential input, screenshots, traces, native
 dialogs, and UI/API observations. Orders Lab supplies correct and deliberately
 defective UI behavior. Business assertions belong to the acceptance tests.
 
-The standard suite runs without browser binaries. CI covers CPython 3.12, 3.13,
-and 3.14 on macOS/Linux, plus Chromium on all three Python versions on Linux.
+The standard suite runs without browser binaries. CI runs it and the Chromium
+acceptance tests on Linux with CPython 3.12, 3.13, and 3.14. To verify macOS
+compatibility locally, use the development checks above.
 Interface-payload and publication-content checks run separately.
 See [GitHub Actions](https://github.com/akimovWare/AgentQit/actions/workflows/ci.yml)
 for results on each commit. Windows is unsupported by the POSIX journal/artifact
@@ -88,8 +89,8 @@ cover source/version/tag consistency and stale-archive rejection.
 
 ## Installed transport matrix
 
-The core CI jobs check that the installed base contains no optional SDKs on
-every supported Python/platform pair. The Linux CPython 3.12 job also runs
+On Linux, the core CI jobs check that each supported Python version installs
+the base package without optional SDKs. The CPython 3.12 job also runs
 [the transport matrix](../tools/verify_transport_installs.py) through the
 installed smoke check. Reproduce it from a clean checkout after `uv build`.
 
