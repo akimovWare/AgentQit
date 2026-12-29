@@ -11,6 +11,27 @@ facts that show what happened beyond the UI.
 Works with your existing coding agent through CLI or local MCP. Python 3.12,
 3.13, and 3.14; macOS and Linux. MIT licensed.
 
+## Try a QA run offline
+
+AgentQit 0.3.0 includes [`qa auto`](https://github.com/akimovWare/AgentQit/blob/main/docs/autonomous.md) and the
+[Python stage API](https://github.com/akimovWare/AgentQit/blob/main/docs/stage-decisions.md). After installation, run the
+built-in observatory demo in a private directory.
+
+```sh
+qa auto run demo --output json
+```
+
+The demo uses deterministic providers and saves evidence in
+`.agentqit/autonomous.sqlite3`. It needs no model or credentials.
+Use [`qa auto design`](https://github.com/akimovWare/AgentQit/blob/main/docs/feature-design.md) to inspect a local feature
+without executing it. To test your own application with the SDK, supply
+a trusted host, tools and a decision provider. No live model is bundled.
+
+The [ticket counter](https://github.com/akimovWare/AgentQit/blob/main/docs/feature-audit.md) and
+[Orders Lab](https://github.com/akimovWare/AgentQit/blob/main/examples/orders/README.md#review-a-cancellation-offline)
+examples are available in the source distribution (sdist) and checkout.
+The wheel includes the CLI and SDK but omits the example files.
+
 ## Why AgentQit
 
 - **Load project knowledge on demand.** The agent searches your operation catalog
@@ -38,7 +59,7 @@ The browser can confirm what the user sees. A declared API operation can inspect
 the same order. Put both observations in one task session. The agent compares
 the two states against your requirements and keeps the evidence together.
 
-The included [Orders Lab](https://github.com/akimovWare/AgentQit/blob/main/examples/orders/README.md) makes this concrete: its
+The [Orders Lab example](https://github.com/akimovWare/AgentQit/blob/main/examples/orders/README.md) makes this concrete: its
 `--defect-ui` mode deliberately keeps showing CREATED after the API has cancelled
 an order. It runs locally with synthetic data.
 
@@ -49,15 +70,16 @@ an order. It runs locally with synthetic data.
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) once, then:
 
 ```sh
-uv tool install --python 3.14 'agentqit[full]>=0.2,<0.3'
+uv tool install --python 3.14 'agentqit[full]>=0.3,<0.4'
 qa browser install --headless-only
 qa workspace init --directory ./my-qa --name sample
 ```
 
-AgentQit 0.2 installs only the core and HTTP dependencies by default.
+The default installation includes the core, HTTP support and `qa auto`.
 For HTTP-only use, omit `[full]` and browser provisioning. Choose a new workspace directory.
 
-When upgrading from 0.1.x, use
+To move from 0.2.x, [update the version constraint](https://github.com/akimovWare/AgentQit/blob/main/docs/compatibility.md#upgrading-to-030)
+and keep your selected extras. When upgrading from 0.1.x, use
 `[postgres,kafka,s3,protobuf]` for the previous backend set or `[full]` to
 also include Playwright. See [install and upgrade guidance](https://github.com/akimovWare/AgentQit/blob/main/docs/distribution.md#choose-dependencies-for-a-source-build)
 before changing the version constraint. Browser binary installation remains explicit.
@@ -83,8 +105,9 @@ and `operations/*.yaml`. You supply the application access and expected behavior
 Secret values go through the configured provider; share references with the agent.
 Custom authentication or composition can use a [product plugin](https://github.com/akimovWare/AgentQit/blob/main/docs/plugin-api.md).
 
-Backend operations work through CLI or MCP. Interactive browser control uses MCP;
-have the agent configure your host to launch:
+Backend operations work through the CLI, MCP and the [Python API](https://github.com/akimovWare/AgentQit/blob/main/docs/python-api.md).
+Interactive browser control uses task sessions in MCP or Python. For MCP,
+have the agent configure your host to launch the following command.
 
 ```sh
 agentqit-mcp --workspace /absolute/path/to/my-qa
@@ -114,7 +137,7 @@ Available after configuring the workspace and access:
 
 | Integration | Capabilities |
 | --- | --- |
-| Browser · Playwright via MCP | Navigate, fill forms, click/select controls, inspect page state, capture screenshots and traces |
+| Browser · Playwright via MCP or Python | Navigate, fill forms, click/select controls, inspect page state, capture screenshots and traces |
 | HTTP APIs | Call declared endpoints with typed inputs and inspect responses |
 | PostgreSQL | Inspect records and state through reviewed, bounded queries |
 | Kafka | Publish test messages, observe events, and capture partition-offset checkpoints |
@@ -138,7 +161,7 @@ changed. Workspace YAML and credential configuration remain separate from the
 installed application. See [installation and updates](https://github.com/akimovWare/AgentQit/blob/main/docs/distribution.md).
 
 Live checks require an authorized scope. Mutations additionally require caller
-opt-in and `environment: qa`; MCP also requires an operator-granted host
+opt-in and `environment: qa`. MCP and Python hosts also require an operator-granted
 capability. Inspect state before retrying a write with an unknown outcome. Browser contexts provide task isolation; plugins run trusted code.
 Structured redaction does not sanitize arbitrary screenshots or trace archives.
 Review artifacts before sharing. See [security boundaries](https://github.com/akimovWare/AgentQit/blob/main/SECURITY.md).
@@ -150,6 +173,8 @@ Review artifacts before sharing. See [security boundaries](https://github.com/ak
 | Connect your application with an agent | [Agent integration](https://github.com/akimovWare/AgentQit/blob/main/docs/agent-integration.md) |
 | Configure YAML and authentication | [Local workspaces](https://github.com/akimovWare/AgentQit/blob/main/docs/workspaces.md) |
 | Install, upgrade, and pin versions | [Distribution](https://github.com/akimovWare/AgentQit/blob/main/docs/distribution.md), [compatibility](https://github.com/akimovWare/AgentQit/blob/main/docs/compatibility.md) |
+| Design checks and review evidence | [Autonomous checks](https://github.com/akimovWare/AgentQit/blob/main/docs/autonomous.md), [workflow](https://github.com/akimovWare/AgentQit/blob/main/docs/qa-workflow.md), [stage API](https://github.com/akimovWare/AgentQit/blob/main/docs/stage-decisions.md) |
+| Embed AgentQit in an asyncio host | [Python API and offline Orders example](https://github.com/akimovWare/AgentQit/blob/main/docs/python-api.md) |
 | Package a reusable integration | [Plugin setup](https://github.com/akimovWare/AgentQit/blob/main/docs/getting-started.md), [plugin API](https://github.com/akimovWare/AgentQit/blob/main/docs/plugin-api.md) |
 | Use browser sessions and evidence | [Browser runtime](https://github.com/akimovWare/AgentQit/blob/main/docs/browser-runtime.md) |
 | Interpret observations | [Result contract](https://github.com/akimovWare/AgentQit/blob/main/docs/result-contract.md) |

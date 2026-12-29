@@ -4,6 +4,9 @@ A garden offers evening visits to pass holders with three or more credits.
 The previous threshold was five. The interesting cases include the exact
 threshold, both sides of it, and visitors with enough credits but no pass.
 
+Run the installed CLI from the root of the unpacked source distribution
+or checkout to use the sample file. You can also pass your own local file.
+
 ```sh
 qa auto design examples/autonomous/pass-check.json --output json
 ```

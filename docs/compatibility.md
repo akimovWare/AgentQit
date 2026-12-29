@@ -16,11 +16,11 @@ See [verification](verification.md).
 
 | Surface | Current contract | Promise |
 | --- | --- | --- |
-| Workspace manifest | `apiVersion: agentqit/v1` | Existing valid v1 manifests keep their meaning in 0.2.x |
+| Workspace manifest | `apiVersion: agentqit/v1` | Existing valid v1 manifests keep their meaning in 0.3.x |
 | Profile | Referenced by a v1 workspace | The reviewed v1 profile fields/defaults follow the same policy |
-| Operation catalog | `apiVersion: qa.runtime/v1` | Existing declarations remain accepted in 0.2.x |
-| [Python embedding](python-api.md) | `qa.python/v1` | Documented imports, calls and defaults remain compatible in 0.2.x |
-| CLI/MCP/Python results | `schema_version: "1.0"` | Envelope fields, meanings, exit codes, and uncertain-outcome semantics remain compatible in 0.2.x |
+| Operation catalog | `apiVersion: qa.runtime/v1` | Existing declarations remain accepted in 0.3.x |
+| [Python embedding](python-api.md) | `qa.python/v1` | Documented imports, calls and defaults remain compatible in 0.3.x |
+| CLI/MCP/Python results | `schema_version: "1.0"` | Envelope fields, meanings, exit codes, and uncertain-outcome semantics remain compatible in 0.3.x |
 | Product plugins | `qa.product/v1` and the [documented Python surface](plugin-api.md) | Pin the exact tested AgentQit version |
 | Local session/journal state | Internal | Finish and close tasks before upgrading; active sessions are not portable across versions |
 
@@ -29,10 +29,10 @@ the same schema. Credentials remain in their explicitly selected external source
 
 ## Feature design
 
-The optional `qa auto design` command in this branch reads `qa.feature/v1` files.
-Its output is a design document. It has no effect on `qa run`, existing `qa auto run`
-records, workspace execution, product discovery or the set of MCP tools. Feature
-adapters are experimental and require an exact version pin.
+[`qa auto design`](feature-design.md) reads local `qa.feature/v1` files and
+returns a design without executing checks. It leaves `qa run`, `qa auto run`
+records, workspace execution, product discovery and the MCP toolset unchanged.
+Feature adapters are experimental and require an exact version pin.
 
 ## Catalog discovery
 
@@ -74,11 +74,11 @@ writes. The public result schema and existing file-journal format are unchanged.
 
 ## Backend dependency transition
 
-AgentQit 0.2.0 makes backend SDKs optional. Published
+AgentQit 0.2.0 made backend SDKs optional. Published
 0.1.x installations retain the previous dependency set. The existing index
 range `>=0.1,<0.2` keeps upgrades on that series. Keep this constraint until
 you have selected the [required extras](distribution.md#choose-dependencies-for-a-source-build).
-For 0.2.x, `[postgres,kafka,s3,protobuf]` restores all previous
+For 0.2.x and 0.3.x, `[postgres,kafka,s3,protobuf]` restores all previous
 backend SDKs and `[full]` also includes Playwright. Browser binaries remain
 separate. Use a clean environment to test one offline plan per transport.
 No YAML, plugin API or result schema migration is required. To roll back,
@@ -177,22 +177,31 @@ provide before/after YAML, describe the offline validation command, and explain
 rollback. Migration tools must write a new file or require explicit opt-in and a backup.
 The v1 schema has no migration command.
 
-The package-index installation range is `>=0.2,<0.3`, so normal upgrades
-stay within 0.2.x compatibility. Change that constraint explicitly to adopt a new
-minor series after reading its migration notes. CI should pin a reviewed version.
-Plugins use exact runtime pins or an explicitly tested compatible range. See
-[installation and updates](distribution.md).
+## Upgrading to 0.3.0
+
+The 0.2.x constraint `>=0.2,<0.3` excludes this release. To upgrade, use
+[`>=0.3,<0.4`](distribution.md#install-from-pypi) with the same extras.
+Pin a reviewed version in CI. Existing v1 workspaces and catalogs need
+no migration. The `qa.python/v1` API and result envelope remain unchanged.
+
+Build the Orders plugin and Meadow provider from the matching source if
+you use them. Both require `agentqit==0.3.0`. Pin experimental feature and
+[stage API](stage-decisions.md) integrations to the tested version. Finish
+runs on their original build and start new runs after upgrading. Restoring
+experimental run state across versions is unsupported.
 
 ## Optional autonomous checks and single-attempt reads
 
 The [autonomous commands](autonomous.md) use a separate store and provider
 group. Existing session journals and the `qa run` commands keep their meaning.
-The service field `retryUnauthorized` defaults to true. Set it to the boolean
-false to invalidate stale credentials and return the first 401 without a
-second transport attempt. This does not control retries in external proxies.
-Older versions reject the new field. Remove it only when single-attempt
-delivery is no longer required. Never resume a pinned run with a different
-provider or profile revision.
+Never resume a pinned run with a different provider or profile revision.
+
+The HTTP service field `retryUnauthorized` defaults to `true`. With an
+auth provider, a 401 allows one retry for reads and for writes with an
+`Idempotency-Key`. Set `retryUnauthorized: false` to invalidate stale
+credentials and return the first 401 without retrying. This setting does
+not control external proxies. Older versions reject the field. Remove it
+before rollback only if the default retry policy is acceptable.
 
 In an executable `Plan` or an SDK `SubmitPlan` proposal, `prerequisites` is
 the only field for dependencies between checks. Its JSON value is an array
@@ -211,15 +220,14 @@ uses the saved plan and leaves published snapshots unchanged. See the
 
 ## Feature audit and exploration
 
-The experimental Python call `Audit.skip_exploration(reason)` is replaced
-by `Audit.skip_exploration(reason, now)`. This is a breaking call signature
-change. Pass the same current UTC `Stamp` used for the host's coverage check.
+Use `Audit.skip_exploration(reason, now)`. Hosts based on earlier development
+snapshots must supply the second argument. Pass the same current UTC
+`Stamp` used for the host's coverage check.
 The pure audit has no clock and cannot infer freshness from the most recent
 record. A nonblank explanation alone no longer permits a skip. Resolve
 outstanding obligations first, collect an exploratory observation, or report
 an explicit stop. An accepted skip still requires audit. See the
-[host decision example](feature-audit.md). The serialized audit, report,
-plan, CLI and MCP formats and the `prerequisites` field are unchanged.
+[host decision example](feature-audit.md).
 
 The experimental Python `Audit` and `Report` include an optional
 `challenges` array only after a host challenges evidence. Existing documents
@@ -229,11 +237,10 @@ references, plan and journal remain unchanged.
 
 ## Partial feature sources and optional review
 
-Existing complete `qa.feature/v1` documents omit `Source.unavailable` and
-`Objective.source_pins`. They retain their fingerprints and execution calls.
-When any objective opts in, execution requires separate host confirmation
-through `pins=`. Unassigned objectives in that plan require confirmation of
-the entire snapshot. Older readers reject the optional fields. Finish
+Complete `qa.feature/v1` documents can omit `Source.unavailable` and
+`Objective.source_pins`. When any objective opts in, execution requires
+separate host confirmation through `pins=`. Unassigned objectives require
+confirmation of the entire snapshot. Older readers reject the optional fields. Finish
 the run with its original version and use a fully verified snapshot before
 returning to older software. See [partial sources](partial-sources.md).
 

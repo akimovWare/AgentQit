@@ -6,7 +6,7 @@ and disabled by default.
 ## Version and metadata
 
 `pyproject.toml` defines the installed version. CLI and MCP read distribution metadata.
-For a release, update the version, changelog, example's exact runtime dependency,
+For a release, update the version, changelog, exact runtime pins in both examples,
 compatibility notes, and affected fixtures. Update dependencies through uv.
 
 The build backend is pinned. Strict Twine validation checks the emitted package
@@ -69,10 +69,12 @@ Complete [fresh installation checks](verification.md) outside the checkout, then
 commit the release source and verify identity:
 
 ```sh
-uv run python tools/release_check.py dist --version 0.2.0
+uv run python tools/release_check.py dist --version 0.3.0
 ```
 
-The check requires a clean source tree and matching version/changelog metadata.
+Use a dated heading such as `## 0.3.0 - 2026-12-29` below `## Unreleased`.
+The check requires a clean source tree, matching version and changelog metadata,
+and an exact runtime dependency in both Orders and the Meadow provider.
 It validates wheel source bytes/import origins, sdist contents, archive identity,
 and dependency sources, then writes `dist/release-manifest.json` with the source
 revision, sizes, and SHA-256 hashes. Stale same-version artifacts are rejected.

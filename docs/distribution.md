@@ -13,13 +13,13 @@ select another supported version.
 
 ## Choose dependencies
 
-AgentQit 0.2.0 makes backend SDKs optional. Before changing a 0.1.x
+Backend SDKs have been optional since 0.2.0. Before changing a 0.1.x
 constraint, select the extras needed by your catalogs and plugins.
 The same extras apply to PyPI, Git and local wheels.
 
 | Selection | Included capabilities |
 | --- | --- |
-| `agentqit` | CLI, MCP stdio, Python API, HTTP, built-in auth, YAML discovery and Kubernetes reads through a separately configured `kubectl` |
+| `agentqit` | CLI (including `qa auto`), MCP stdio, Python API, provider SDK, HTTP, built-in auth, YAML discovery and Kubernetes reads through a separately configured `kubectl` |
 | `agentqit[postgres]` | PostgreSQL through asyncpg |
 | `agentqit[kafka]` | Kafka consume, publish and offsets through aiokafka, with JKS truststore support |
 | `agentqit[s3]` | S3 request signing through botocore |
@@ -41,18 +41,23 @@ SDK returns exit 4, `OPTIONAL_DEPENDENCY_UNAVAILABLE`, the required extra and
 in the same environment and restart the host. Keep all extras your other
 operations still need. Browser startup retains its own dependency diagnostic.
 
+The base wheel includes [offline QA commands](autonomous.md) and the
+[stage API](stage-decisions.md). The source distribution and checkout
+also contain `examples/`, including the separately built Orders plugin
+and Meadow provider. A live model requires your own integration.
+
 ## Install from PyPI
 
 With uv installed:
 
 ```sh
-uv tool install --python 3.12 'agentqit[full]>=0.2,<0.3'
+uv tool install --python 3.12 'agentqit[full]>=0.3,<0.4'
 qa browser install --headless-only
 qa workspace init --directory ./my-service-qa --name my-service
 ```
 
-For backend-only use, select `'agentqit[postgres,kafka,s3,protobuf]>=0.2,<0.3'` and omit browser provisioning.
-The version range accepts compatible 0.2.x updates. Adopt a new minor series
+For backend-only use, select `'agentqit[postgres,kafka,s3,protobuf]>=0.3,<0.4'` and omit browser provisioning.
+The version range accepts compatible 0.3.x updates. Adopt a new minor series
 after reading its migration notes. CI integrations should pin a reviewed version.
 
 uv installs executables on `PATH` and isolates dependencies from other projects.
@@ -76,14 +81,14 @@ source revision.
 ## Install a built wheel
 
 ```sh
-uv tool install --python 3.12 /absolute/path/to/agentqit-0.2.0-py3-none-any.whl
+uv tool install --python 3.12 /absolute/path/to/agentqit-0.3.0-py3-none-any.whl
 ```
 
 For all optional SDKs in a locally built source wheel, use the wheel
 filename produced by that checkout. The example uses its current version.
 
 ```sh
-uv tool install --python 3.12 'agentqit[full] @ file:///absolute/path/to/agentqit-0.2.0-py3-none-any.whl'
+uv tool install --python 3.12 'agentqit[full] @ file:///absolute/path/to/agentqit-0.3.0-py3-none-any.whl'
 qa browser install --headless-only
 ```
 
@@ -107,16 +112,18 @@ Configure the MCP host to launch `agentqit-mcp` with
 
 ## Updates
 
-Before adopting the smaller default, inventory operation kinds and codec
-references, including the ones used by plugins. Close tasks and stop MCP.
+The constraint `>=0.2,<0.3` keeps an installation on 0.2.x. To
+[adopt 0.3.0](compatibility.md#upgrading-to-030), change the constraint
+to `>=0.3,<0.4` and retain the extras your catalogs and plugins use.
+Close tasks and stop MCP.
 Install the new build in a clean environment with the required extras and
-the same reviewed plugin versions. To preserve the previous backend set
+compatible, reviewed plugin versions. To preserve the previous backend set
 while testing a local wheel, run the following in a disposable environment.
 
 ```sh
 uv venv /tmp/agentqit-check --python 3.12
 uv pip install --python /tmp/agentqit-check/bin/python \
-  'agentqit[postgres,kafka,s3,protobuf] @ file:///absolute/path/to/agentqit-0.2.0-py3-none-any.whl'
+  'agentqit[postgres,kafka,s3,protobuf] @ file:///absolute/path/to/agentqit-0.3.0-py3-none-any.whl'
 /tmp/agentqit-check/bin/qa workspace doctor OPERATION --workspace /absolute/path/to/workspace
 ```
 
@@ -149,7 +156,7 @@ There is no background auto-updater or update-notification service.
 To select or roll back to a specific published version:
 
 ```sh
-uv tool install --force --python 3.12 'agentqit[browser]==0.1.3'
+uv tool install --force --python 3.12 'agentqit[browser]==0.2.0'
 qa browser install --headless-only
 ```
 
@@ -163,7 +170,7 @@ reusable catalogs, custom auth/TLS composition, or operation handlers. They exec
 trusted Python code and must share the application's environment:
 
 ```sh
-uv tool install --python 3.12 --with YOUR_PLUGIN 'agentqit[full]>=0.2,<0.3'
+uv tool install --python 3.12 --with YOUR_PLUGIN 'agentqit[full]>=0.3,<0.4'
 ```
 
 `YOUR_PLUGIN` is the plugin's distribution name. This index example requires the

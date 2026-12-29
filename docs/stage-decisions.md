@@ -5,9 +5,10 @@ policy and execution. For an AgentQit feature audit, use
 [Workflow](qa-workflow.md). Both use the same stage selection, exploration
 skip and planner target rules. Neither API performs the work it selects.
 
-Run the [offline example](../examples/autonomous/stage_decisions.py). It
-plans two checks, verifies both from one receipt, handles a proposal and
-resumes with an independent review.
+The SDK ships in the wheel. Run the [offline example](../examples/autonomous/stage_decisions.py)
+from the root of the source distribution or checkout. It plans two checks,
+verifies both from one receipt, handles proposals and resumes at independent
+review. Omit `--offline` if uv needs to download dependencies first.
 
 ```sh
 uv run --frozen --offline python examples/autonomous/stage_decisions.py

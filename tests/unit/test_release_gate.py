@@ -29,6 +29,10 @@ def source(tmp_path):
     git("init", "-q")
     (tmp_path / "pyproject.toml").write_text('[project]\nname="agentqit"\nversion="0.1.0"\n')
     (tmp_path / "CHANGELOG.md").write_text("## 0.1.0 - 2026-11-01\n")
+    for name in ("orders", "autonomous/model"):
+        project = tmp_path / "examples" / name / "pyproject.toml"
+        project.parent.mkdir(parents=True)
+        project.write_text('[project]\ndependencies = ["agentqit==0.1.0"]\n')
     git("add", ".")
     git("-c", "user.name=Release Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
     return tmp_path, git
@@ -41,6 +45,21 @@ def test_release_rejects_dirty_tree_and_version_mismatch(gate, source):
         gate.validate_source(directory, "0.2.0", require_tag=False)
     (directory / "forgotten.txt").write_text("uncommitted change")
     with pytest.raises(ValueError, match="Commit all"):
+        gate.validate_source(directory, "0.1.0", require_tag=False)
+
+
+@pytest.mark.parametrize("example", ["orders", "autonomous/model"])
+@pytest.mark.parametrize("missing", [False, True])
+def test_release_requires_pinned_examples(gate, source, example, missing):
+    directory, git = source
+    project = directory / "examples" / example / "pyproject.toml"
+    if missing:
+        project.unlink()
+    else:
+        project.write_text('[project]\ndependencies = ["agentqit==0.0.1"]\n')
+    git("add", ".")
+    git("-c", "user.name=Release Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "example")
+    with pytest.raises(ValueError, match=f"examples/{example}/pyproject.toml"):
         gate.validate_source(directory, "0.1.0", require_tag=False)
 
 
