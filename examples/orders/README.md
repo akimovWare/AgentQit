@@ -5,6 +5,37 @@ this application's order rules. Expectations live in
 [requirements.md](src/qa_product_orders/requirements.md); the catalog is pinned to
 [the included contract](src/qa_product_orders/openapi.json).
 
+## Review a cancellation offline
+
+From the repository root with uv and Python 3.12–3.14, run both local packages
+together. If uv needs to download dependencies, omit `--offline` once.
+
+```sh
+uv run --offline --no-project --with-editable .,./examples/orders -m qa_product_orders.review
+```
+
+[Requirement 2](src/qa_product_orders/requirements.md) says both the API and
+the UI must show `CANCELLED`. The [example](src/qa_product_orders/review.py)
+cancels a fictional notebook order once and reads it back through the installed
+Orders plugin. The API uses the lab's in-memory state. **All UI snapshots are
+synthetic.** No server, browser or credentials are needed.
+
+| Observation | Resolved | Passed | Verdict |
+| --- | --- | --- | --- |
+| API and UI-1 show CANCELLED | 2/2 | 2/2 | PASS |
+| UI-2 shows CREATED, reopening only the UI check | 1/2 | 1/2 | INCONCLUSIVE |
+| UI-3 and UI-4 both show CREATED | 2/2 | 1/2 | FAIL |
+
+A failure resolves a question without passing it. The [review rule](src/qa_product_orders/reassessment.py)
+keeps the original decision and requires two fresh, agreeing reads after a conflict.
+It ignores repeated references, older or equal sequence numbers and facts from a
+different source, build or order. Reviewing evidence leaves the cancellation in place.
+
+Append `--json` for the decision journal. The example matches both operations to
+their attempt IDs in `Session.evidence(detail=True)` before deleting the temporary
+workspace. Each operation runs once, so its name serves as a stable reference.
+The example supplies the verdict. The intentional `FAIL` exits successfully.
+
 ## Start locally
 
 From the AgentQit repository, with Python 3.12+ and uv:
