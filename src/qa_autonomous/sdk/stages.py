@@ -13,7 +13,7 @@ from qa_autonomous.sdk.messages import Count, Id, Message, Positive, Text, Uniqu
 from qa_runtime.errors import RuntimeFailure
 
 type Stage = Literal["sources", "criteria", "design", "execute", "explore", "audit", "report"]
-type Status = Literal["active", "completed", "skipped", "reopened"]
+type Status = Literal["active", "completed", "skipped", "reopened", "resumed"]
 _STAGES = get_args(Stage.__value__)
 
 
@@ -33,14 +33,18 @@ class Proposal(UniqueJSON, Message):
 
 class Observation(Basis):
     turn: Count
+    stage: Stage | None = None
+    verifies: tuple[Id, ...] = ()
     role: Literal["context", "finding", "verification"] = "context"
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
         if self.kind == "question" and self.role != "context":
             raise ValueError("A question cannot attest to an observation")
-        if self.role == "verification" and self.check is None:
-            raise ValueError("Verification needs a check")
+        if self.role == "verification" and not (self.check or self.verifies):
+            raise ValueError("Verification needs a target")
+        if self.verifies and (self.role != "verification" or len(set(self.verifies)) != len(self.verifies)):
+            raise ValueError("Only verification can attest to distinct targets")
         return self
 
 
@@ -56,8 +60,10 @@ class StageEvent(UniqueJSON, Message):
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
-        if not self.reason.strip() or (self.status == "reopened") != (self.ref is not None):
-            raise ValueError("Explain each decision and cite a basis only for a return")
+        if not self.reason.strip() or (self.status == "reopened" and self.ref is None):
+            raise ValueError("Explain each decision and cite a basis for a return")
+        if self.ref and self.status not in {"reopened", "completed"}:
+            raise ValueError("Only a return or completion can cite a reference")
         return self
 
 
@@ -73,6 +79,8 @@ class Work(Message):
     design_gaps: tuple[Id, ...] = ()
     required: tuple[Id, ...] = ()
     audit_ready: bool = False
+    no_target: bool = False
+    pending_actions: tuple[Id, ...] = ()
 
 
 class Refusal(Message):
@@ -226,9 +234,10 @@ class State:
         step = self.next()
         if step.stage == self.active:
             return None
-        return self._event(step.stage, "active", step.reason)
+        status = "active" if self.statuses[step.stage] == "pending" else "resumed"
+        return self._event(step.stage, status, step.reason)
 
-    def finish(self, reason: str) -> StageEvent:
+    def finish(self, reason: str, *, ref: str | None = None) -> StageEvent:
         stage = self.active
         if not reason.strip() or len(reason) > 500:
             raise rejected("REASON_REQUIRED")
@@ -246,7 +255,9 @@ class State:
         }
         if not ready[stage]:
             raise rejected("OPEN_OBLIGATIONS")
-        return self._event(stage, "completed", reason)
+        if ref and not any(o.ref == ref for o in self.observations):
+            raise rejected("UNKNOWN_EVIDENCE")
+        return self._event(stage, "completed", reason, ref=ref)
 
     def propose(self, proposal: Proposal) -> Decisions:
         return self.decide((proposal,))
@@ -331,7 +342,7 @@ def project(events: Iterable[Observation | StageEvent], *, revision: str, budget
         if isinstance(event, StageEvent):
             if event.revision == revision:
                 latest[event.stage] = event
-                if event.status in {"active", "reopened"}:
+                if event.status in {"active", "reopened", "resumed"}:
                     active = event.stage
                 elif active == event.stage:
                     active = None
@@ -346,7 +357,8 @@ def project(events: Iterable[Observation | StageEvent], *, revision: str, budget
             if event.turn == work.turn:
                 continue
         if event.role == "verification":
-            verified[event.check] = event.order
+            for target in event.verifies or (event.check,):
+                verified[target] = event.order
         observations.append(event)
     missing = tuple(check for check in work.required if check not in verified)
     design = work.design_gaps if work.design_gaps or not work.design_ready or not work.required else None

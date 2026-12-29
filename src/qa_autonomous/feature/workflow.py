@@ -7,17 +7,14 @@ import math
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Literal, Self
 
-from qa_autonomous.feature.audit import Audit, Evidence, Report, Stage, Step
-from qa_autonomous.sdk.basis import Basis, fresh_bases, fresh_basis
+from qa_autonomous.feature.audit import Audit, Evidence, Report
+from qa_autonomous.sdk.basis import Basis, fresh_bases
+from qa_autonomous.sdk.basis import fresh_basis as fresh_basis
 from qa_autonomous.sdk.design import Fingerprint
 from qa_autonomous.sdk.messages import Count, Id, Message, Stamp, Text, UniqueJSON, digest, rejected, utc_now
+from qa_autonomous.sdk.stages import Proposal as Proposal
+from qa_autonomous.sdk.stages import Stage, Step, select
 from qa_runtime.errors import RuntimeFailure
-
-
-class Proposal(UniqueJSON, Message):
-    stage: Stage
-    check: Id | None
-    ref: Id | None = None
 
 
 class Objection(Message):
@@ -260,26 +257,20 @@ class Workflow(Message):
         step = self.next(now)
         if not self.budget:
             return self, step
-        stage, check, ref = proposal.stage, proposal.check, proposal.ref
-        if stage in {"audit", "report"}:
-            raise rejected("HOST_DECISION_REQUIRED")
         positions = self._boundaries()
-        if ref is not None and not fresh_basis(
-            ref, self._events(check, now), check=check, revision=self.audit.revision, after=positions.get(stage)
-        ):
-            raise rejected("FRESH_BASIS_REQUIRED")
-        if stage == "explore" and stage in positions and ref is None:
-            raise rejected("FRESH_BASIS_REQUIRED")
-        revisit = ref and stage in {"explore", "design"} and step.stage in {"criteria", "audit", "report", "explore"}
-        if not revisit and (stage != step.stage or (check not in step.targets if check else bool(step.targets))):
-            raise rejected("STEP_NOT_AVAILABLE")
-        audit = self.audit.reopen_exploration(check, now) if revisit else self.audit
+        stage, check = proposal.stage, proposal.check
+        choice = select(
+            proposal,
+            step,
+            visited=stage in positions,
+            bases=self.bases(check, now, stage=stage) if proposal.ref else (),
+        )
+        audit = self.audit.reopen_exploration(check, now) if proposal.ref else self.audit
         positions[stage] = self.position
-        reason = f"Investigate {ref}" if ref else step.reason
         updated = self.model_copy(
             update={"audit": audit, "decisions": tuple(positions.items()), "budget": self.budget - 1, "approved": None}
         )
-        return updated, Step(stage=stage, targets=(check,) if check else (), reason=reason)
+        return updated, choice
 
     def report(self, now: Stamp) -> Report:
         steps = tuple(

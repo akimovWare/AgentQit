@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Self
+from typing import Self
 
 from pydantic import Field, TypeAdapter, model_validator
 
@@ -19,16 +19,10 @@ from qa_autonomous.sdk.messages import (
     rejected,
     validate_prerequisites,
 )
+from qa_autonomous.sdk.stages import Progress, Step
+from qa_autonomous.sdk.stages import Stage as Stage
 
 _STAMP = TypeAdapter(Stamp)
-
-type Stage = Literal["sources", "criteria", "design", "execute", "explore", "audit", "report"]
-
-
-class Step(Message):
-    stage: Stage
-    reason: Text
-    targets: tuple[Id, ...] = ()
 
 
 class Target(Message):
@@ -356,14 +350,7 @@ class Audit(Message):
 
     def skip_exploration(self, reason: str, now: Stamp) -> Self:
         """A host can decline only an outstanding exploration after a complete, current review."""
-        if not reason.strip() or len(reason) > 480:
-            raise rejected("EXPLORATION_REASON_REQUIRED")
-        if self.review(now).stage != "explore" or any(
-            (row.target.mandatory and row.verdict != "PASS")
-            or (row.evidence is not None and row.verdict == "INCONCLUSIVE" and row.reason != "STALE_EVIDENCE")
-            for row in self._coverage(now)
-        ):
-            raise rejected("EXPLORATION_NOT_READY")
+        self._progress(now).skip_exploration(reason)
         return self.model_copy(update={"exploration": f"Skipped: {reason}"})
 
     def _check_probe(self, check: str | None, rows: tuple[Coverage, ...]) -> str | None:
@@ -403,7 +390,7 @@ class Audit(Message):
                     pending.append(key)
         return required
 
-    def _grounding(self) -> Step | None:
+    def _grounding(self) -> Progress | None:
         deferred = {g.ref for g in self.gaps if g.reason == "unavailable_source"}
         sources = {s.ref: s for s in self.sources if s.excerpt.strip() or (s.unavailable and s.ref in deferred)}
         missing = tuple(k for k, v in self.pins if k not in sources or sources[k].revision != v)
@@ -412,7 +399,7 @@ class Audit(Message):
         )
         missing += tuple(g.ref for g in self.gaps if g.reason == "unverified_source" and g.ref not in missing)
         if missing or not self.pins or any(g.reason == "incomplete_sources" for g in self.gaps):
-            return Step(stage="sources", reason="Verify missing or changed source revisions", targets=missing)
+            return Progress(sources=missing)
         anchored = {
             k for k, _ in self.pins if not sources[k].unavailable and sources[k].kind in ("requirement", "contract")
         }
@@ -428,11 +415,9 @@ class Audit(Message):
             or not self.criteria
             or any(c.source not in anchored or not c.behavior.strip() for c in self.criteria)
         ):
-            return Step(
-                stage="criteria", reason="Confirm expectations against requirements or contracts", targets=uncovered
-            )
+            return Progress(criteria=uncovered)
         if any(g.reason.startswith("unexamined_") for g in self.gaps):
-            return Step(stage="criteria", reason="Confirm unexamined sources")
+            return Progress(unexamined=True)
         return None
 
     def _disputed(self) -> tuple[str, ...]:
@@ -443,16 +428,6 @@ class Audit(Message):
         required = self.required_checks
         bound = {t.criterion for t in self.targets if t.check in required or self.plan_ref is not None}
         return tuple(c.name for c in self.criteria if c.name not in bound)
-
-    def _planning(self) -> Step | None:
-        if disputed := self._disputed():
-            return Step(stage="criteria", reason="Resolve disputed expectations", targets=disputed)
-        missing = self._missing_design()
-        if missing or any(t.criterion not in {c.name for c in self.criteria} for t in self.targets):
-            return Step(stage="design", reason="Bind mandatory checks to confirmed criteria", targets=missing)
-        if self.questions or any(g.reason == "open_question" for g in self.gaps):
-            return Step(stage="criteria", reason="Resolve open questions")
-        return None
 
     def _coverage(self, now: Stamp) -> tuple[Coverage, ...]:
         _STAMP.validate_python(now, strict=True)
@@ -497,9 +472,9 @@ class Audit(Message):
             for r in rows
         )
 
-    def next(self, now: Stamp) -> Step:
-        if step := self._grounding():
-            return step
+    def _progress(self, now: Stamp) -> Progress:
+        if missing := self._grounding():
+            return missing
         rows = self._coverage(now)
         blocked = {g.ref for g in self.gaps}
         required = self.required_checks
@@ -512,17 +487,33 @@ class Audit(Message):
             and r.target.check not in blocked
             and self._scope(r.target.check)
         )
-        if pending:
-            return Step(stage="execute", reason="Collect independent observations", targets=pending)
-        if not self.facts and (step := self._planning()):
-            return step
-        if not self._exploration_at(now) and any(r.verdict == "PASS" for r in rows):
-            return Step(
-                stage="explore",
-                reason="Investigate an adjacent risk or explain the omission",
-                targets=tuple(r.target.check for r in rows if r.verdict == "PASS"),
-            )
-        return Step(stage="audit", reason="Check coverage against host evidence")
+        probe = self._unresolved_probe(rows)
+        gaps = [
+            r.target.check
+            for r in rows
+            if r.verdict == "INCONCLUSIVE" and (r.target.mandatory or r.target.check == probe)
+        ]
+        gaps.extend(g.ref for g in self.gaps)
+        design = self._missing_design()
+        criteria = {c.name for c in self.criteria}
+        return Progress(
+            disputed=self._disputed(),
+            design=design if design or any(t.criterion not in criteria for t in self.targets) else None,
+            questions=bool(self.questions) or any(g.reason == "open_question" for g in self.gaps),
+            observed=bool(self.facts),
+            pending=pending,
+            gaps=tuple(dict.fromkeys(gaps)),
+            passed=tuple(r.target.check for r in rows if r.verdict == "PASS"),
+            explored=bool(self._exploration_at(now)),
+            skip_blocked=any(
+                (r.target.mandatory and r.verdict != "PASS")
+                or (r.evidence is not None and r.verdict == "INCONCLUSIVE" and r.reason != "STALE_EVIDENCE")
+                for r in rows
+            ),
+        )
+
+    def next(self, now: Stamp) -> Step:
+        return self._progress(now).next()
 
     def _unresolved_probe(self, rows: tuple[Coverage, ...]) -> str | None:
         # Coverage can select an earlier dispute than the last reading used for exploration.
@@ -540,21 +531,7 @@ class Audit(Message):
 
     def review(self, now: Stamp) -> Step:
         """Return the host's decision after auditing, even if execution stopped early."""
-        if step := self._grounding() or self._planning():
-            return step
-        rows = self._coverage(now)
-        pending = self._unresolved_probe(rows)
-        gaps = [
-            r.target.check
-            for r in rows
-            if r.verdict == "INCONCLUSIVE" and (r.target.mandatory or r.target.check == pending)
-        ]
-        gaps.extend(g.ref for g in self.gaps)
-        if gaps:
-            return Step(stage="design", reason="Resolve evidence gaps", targets=tuple(dict.fromkeys(gaps)))
-        if not self._exploration_at(now) and any(r.verdict == "PASS" for r in rows):
-            return self.next(now)
-        return Step(stage="report", reason="All mandatory checks have conclusive evidence")
+        return self._progress(now).next(review=True)
 
     def report(self, now: Stamp, *, stop: str | None = None, steps: tuple[Step, ...] = ()) -> Report:
         decision = self.review(now)

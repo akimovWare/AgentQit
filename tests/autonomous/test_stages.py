@@ -55,3 +55,17 @@ def test_revision_is_required(revision):
     with pytest.raises(RuntimeFailure) as error:
         project((DESIGN, READ), revision=revision, budget=3, work=WORK)
     assert error.value.code == "INVALID_STAGE_INPUT"
+
+
+def test_one_verified_receipt_can_cover_multiple_obligations_without_widening_its_scope():
+    receipt = Observation(**(READ.model_dump() | {"verifies": ("A", "B")}))
+    work = WORK.model_copy(update={"required": ("A", "B")})
+    state = project((DESIGN, receipt), revision="v1", budget=1, work=work)
+    assert state.next().stage == "explore"
+    assert state.bases("design", "A") == ("f",)
+    assert state.bases("design", "B") == ()
+    with pytest.raises(ValueError):
+        Proposal(**(RETURN.model_dump() | {"verifies": ("B",)}))
+    for changes in ({"role": "finding"}, {"verifies": ("A", "A")}):
+        with pytest.raises(ValueError):
+            Observation(**(receipt.model_dump() | changes))

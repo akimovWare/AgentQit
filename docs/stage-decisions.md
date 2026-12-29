@@ -13,20 +13,28 @@ Use keyword arguments. Omitted fields below have the indicated defaults.
 
 - `Stage` is one of `sources`, `criteria`, `design`, `execute`, `explore`,
   `audit`, `report`.
-- `Observation(kind, ref, check, revision, order, eligible, turn, role="context")`
+- `Observation(kind, ref, check, revision, order, eligible, turn, role="context", stage=None, verifies=())`
   extends `sdk.basis.Basis`. Use `kind="fact"` with role `context`,
   `finding` or `verification`. Only a current eligible verification on a
-  named check can satisfy that check. Use `kind="question"` with the default
+  named check can satisfy that check. For a single receipt covering multiple
+  requirements, pass their unique IDs in `verifies=("A", "B")`. When omitted,
+  verification covers the named check. An explicit tuple replaces that default.
+  `check` alone scopes the return and can be `None` with explicit targets.
+  A planner cannot set `verifies`. Use `kind="question"` with the default
   role and `eligible=True` while open. A question becomes a return basis
-  on the next turn. `check=None` means a stage-wide basis.
+  on the next turn. Set `stage="explore"` on discoveries made during exploration.
+  This provenance survives loss of eligibility for a return. `check=None` means a stage-wide basis.
 - `StageEvent(stage, status, revision, order, turn, reason, check=None, ref=None)`
-  records an accepted decision. Status is `active`, `completed`, `skipped`
-  or `reopened`. Only accepted decisions advance that stage's boundary.
+  records an accepted decision. Status is `active`, `completed`, `skipped`,
+  `reopened` or `resumed`. A planner return needs a reference. A host
+  resumption needs none. Completion may cite an observation. Only accepted decisions advance that stage's boundary.
 - `Work(turn=0, active=None, sources_ready=False, criteria_ready=False,
   design_ready=False, unread_changes=(), design_gaps=(), required=(),
-  audit_ready=False)` describes the host's verified snapshot. The three
+  audit_ready=False, no_target=False, pending_actions=())` describes the host's verified snapshot. The three
   tuples contain IDs of unread changes, uncovered obligations and required
-  checks respectively. `active` is a stage or `None`.
+  checks respectively. `pending_actions` is a tuple of action IDs. Set
+  `no_target` only for confirmed absence of a testable goal. An empty plan
+  or missing material cannot establish that fact. `active` is a stage or `None`.
 - `Proposal(stage, check, ref=None, action="select", reason=None)` is the
   only planner input. Actions are `select`, `complete`, `skip`, `revisit`.
   Use `Proposal.model_validate_json` for raw input. A skip needs a reason.
@@ -71,9 +79,10 @@ assert result.events[0].ref == "risk"
 
 ## Recording and resuming
 
-- `state.start()` returns the next active `StageEvent`. If the stage is
+- `state.start()` returns an `active` event on first entry and a `resumed`
+  event for an automatic return. If the stage is
   already active, resume it without recording a second start (`None`).
-  `state.finish(reason)` returns a completed `StageEvent` for the active
+  `state.finish(reason, *, ref=None)` returns a completed `StageEvent` for the active
   stage when the host's obligations permit completion. A blocked completion
   raises `RuntimeFailure`. Reproject after appending accepted events.
 - `result.outcomes` contains one `Proposal | Refusal` per input in the
@@ -84,3 +93,19 @@ assert result.events[0].ref == "risk"
   the stage is known from trusted state. Otherwise the latest active or
   reopened event supplies it. Set `audit_ready` only after a host review
   of the current coverage. A planner cannot finish review or reporting.
+
+## One turn
+
+Pass all planner proposals together to `decide`. One remaining turn admits
+multiple decisions. With outstanding actions an ordinary completion is
+blocked. A fresh fact or earlier open question can still return execution
+to criteria or design. The first accepted return takes priority. Previous
+acceptances become `SUPERSEDED_BY_REVISIT` refusals. Earlier refusals keep
+their original positions and codes. Later competing choices cannot override
+the return. Only persist the resulting events.
+
+A justified exploration skip can accompany completion of execution. This
+requires closed obligations and leaves the audit outstanding. A question
+found while exploring routes back to execution. A remaining design gap gets
+one automatic design return before audit. A host can supply `ref` to
+`finish` for current evidence. Only host code can issue a system resumption.
