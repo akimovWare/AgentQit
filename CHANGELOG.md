@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reject invalid prerequisite graphs and duplicate JSON keys in autonomous
+  plans. Verify observation times and leave runs unchanged if evidence
+  validation fails during finalization.
 - Let autonomous checks continue while they make progress. Keep usage counters
   and honor limits only when the caller explicitly configures them.
 - Pin data-only step catalogs to a project, host compatibility and reviewed

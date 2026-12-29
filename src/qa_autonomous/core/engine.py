@@ -131,7 +131,7 @@ class Runner:
         grant.require(run.owner, run.plan, check, now, run.generation)
         if now >= run.deadline_at:
             raise rejected("DEADLINE")
-        if any(run.records[key].observation.valid_until <= now for key in check.prerequisites):
+        if not run.prerequisites_pass(check, now):
             raise rejected("STALE_PRECONDITION")
         return ready is True
 

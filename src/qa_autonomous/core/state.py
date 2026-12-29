@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from qa_autonomous.core.plan import Check, Plan
-from qa_autonomous.sdk.messages import Id, Message, Operation, Stamp, Text, Verdict, digest, rejected
+from qa_autonomous.sdk.messages import Id, Message, Operation, Stamp, Text, UniqueJSON, Verdict, digest, rejected
 
 type Status = Literal["QUEUED", "RUNNING", "WAITING", "FINALIZING", "COMPLETED", "BLOCKED", "ERROR", "CANCELLED"]
 TERMINAL = frozenset({"COMPLETED", "BLOCKED", "ERROR", "CANCELLED"})
@@ -66,7 +66,7 @@ class Record(Message):
         return "obs-" + self.checksum
 
 
-class Run(BaseModel):
+class Run(UniqueJSON, BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     run_id: Id
     owner: Id
@@ -99,11 +99,20 @@ class Run(BaseModel):
     unknown_actions: list[Id] = Field(default_factory=list)
     snapshot: dict | None = None
 
+    def prerequisites_pass(self, check: Check, at: str | None = None) -> bool:
+        for key in check.prerequisites:
+            record = self.records.get(key)
+            if not record or record.assessment.verdict != "PASS":
+                return False
+            if at is not None and not record.observation.observed_at <= at < record.observation.valid_until:
+                return False
+        return True
+
     def choose(self) -> Check | None:
         for c in self.plan.checks:
             if c.check_id in self.records or c.check_id in self.gaps:
                 continue
-            if all(key in self.records and self.records[key].assessment.verdict == "PASS" for key in c.prerequisites):
+            if self.prerequisites_pass(c):
                 return c
         return None
 
@@ -114,13 +123,15 @@ class Run(BaseModel):
         observation.validate_for(scope, now)
         if any(record.observation.operation_run_id == observation.operation_run_id for record in self.records.values()):
             raise rejected("DUPLICATE_EVIDENCE")
-        deps = tuple(self.records[ref] for ref in check.prerequisites)
-        if any(d.observation.valid_until <= now or d.assessment.verdict != "PASS" for d in deps):
+        if not self.prerequisites_pass(check, observation.observed_at) or not self.prerequisites_pass(check, now):
             raise rejected("STALE_PRECONDITION")
         if check.precondition and result.verdict == "FAIL":
             result = result.model_copy(update={"verdict": "INCONCLUSIVE"})
         record = Record(
-            observation=observation, checksum=digest(observation), assessment=result, refs=tuple(d.ref for d in deps)
+            observation=observation,
+            checksum=digest(observation),
+            assessment=result,
+            refs=tuple(self.records[key].ref for key in check.prerequisites),
         )
         self.records[check.check_id] = record
         if result.verdict == "FAIL":
@@ -146,9 +157,29 @@ class Run(BaseModel):
             self.gaps[self.pending.check_id] = reason
             self.clear_pending()
 
+    def _validate_records(self) -> None:
+        plan_ref = self.plan.ref
+        for check in self.plan.checks:
+            key = check.check_id
+            record = self.records.get(key)
+            if record and (
+                digest(record.observation) != record.checksum
+                or record.observation.run_id != self.run_id
+                or record.observation.plan_ref != plan_ref
+                or record.observation.subject != check.subject
+                or record.observation.check_id != key
+                or record.observation.operation != check.operation
+                or record.observation.build != self.plan.build
+                or record.observation.catalog != self.plan.catalog
+                or not self.prerequisites_pass(check, record.observation.observed_at)
+                or record.refs != tuple(self.records[dep].ref for dep in check.prerequisites)
+            ):
+                raise rejected("CORRUPT_EVIDENCE")
+
     def finish(self, now: str, reason: str | None = None, *, cancel: bool = False) -> None:
         if self.status in TERMINAL or self.status == "FINALIZING":
             return
+        self._validate_records()
         self.close_pending()
         self.status = "FINALIZING"
         self.next_check_at = None
@@ -160,18 +191,6 @@ class Run(BaseModel):
         for check in self.plan.checks:
             key = check.check_id
             record = self.records.get(key)
-            if record and (
-                digest(record.observation) != record.checksum
-                or record.observation.run_id != self.run_id
-                or record.observation.plan_ref != self.plan.ref
-                or record.observation.subject != check.subject
-                or record.observation.check_id != key
-                or record.observation.operation != check.operation
-                or record.observation.build != self.plan.build
-                or record.observation.catalog != self.plan.catalog
-                or record.refs != tuple(self.records[dep].ref for dep in check.prerequisites)
-            ):
-                raise rejected("CORRUPT_EVIDENCE")
             if not record:
                 self.gaps.setdefault(key, reason or "UNMET_DEPENDENCY")
             verdict = record.assessment.verdict if record else "INCONCLUSIVE"

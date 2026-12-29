@@ -13,14 +13,15 @@ import pytest
 from qa_autonomous.adapters.local import Observatory, Rehearsal, load_profile, make_plan, read_brief
 from qa_autonomous.adapters.sqlite import SQLiteStore
 from qa_autonomous.core.engine import Runner, new_run
-from qa_autonomous.core.state import after
-from qa_autonomous.sdk.messages import digest, utc_now
+from qa_autonomous.core.plan import Plan
+from qa_autonomous.core.state import Run, Scope, after
+from qa_autonomous.sdk.messages import canonical, digest, utc_now
 from qa_runtime.errors import RuntimeFailure
 
 
-def fixture(case="pass", key="first", owner="local"):
+def fixture(case="pass", key="first", owner="local", *, plan=None):
     return new_run(
-        plan=make_plan(read_brief("demo"), case),
+        plan=plan or make_plan(read_brief("demo"), case),
         owner=owner,
         request_id=key,
         profile="demo",
@@ -32,6 +33,15 @@ def fixture(case="pass", key="first", owner="local"):
 
 def runner(store, run, host=None, model=None):
     return Runner(store, host or Observatory(run.plan), model or Rehearsal(), run.provider_hash)
+
+
+def dependent_plan(case="pass", *, precondition=False):
+    body = make_plan(read_brief("demo"), case).model_dump(mode="json")
+    body["checks"][0]["precondition"] = precondition
+    body["checks"][1]["prerequisites"] = ["clear"]
+    # Declare the dependent first so that simply iterating in plan order would fail.
+    body["checks"].reverse()
+    return Plan.model_validate_json(json.dumps(body))
 
 
 def invoke(tmp_path, *args, code=0):
@@ -120,6 +130,125 @@ main()
         rows = json.loads(db.execute("SELECT state FROM runs").fetchone()[0])["records"]
     assert rows["clear"] == raw["records"]["clear"]
     assert len({r["observation"]["session_id"] for r in rows.values()}) == 2
+
+
+@pytest.mark.anyio
+async def test_resume_dependent_check_from_sqlite(tmp_path):
+    path = tmp_path / "qa.db"
+    store = SQLiteStore(path)
+    plan = dependent_plan()
+    run = await store.create(fixture(plan=plan))
+    paused = await runner(store, run).drive(run, steps=1)
+    assert list(paused.records) == ["clear"]
+    assert paused.calls == paused.reads == 1
+    assert paused.public()["plan"][0]["prerequisites"] == ["clear"]
+    with sqlite3.connect(path) as db:
+        raw, checksum = db.execute("SELECT state, checksum FROM runs").fetchone()
+    assert raw == canonical(paused) and checksum == digest(paused)
+    duplicate = raw.replace(b'"prerequisites":["clear"]', b'"prerequisites":["clear"],"prerequisites":[]')
+    with pytest.raises(ValueError, match="Duplicate JSON key"):
+        Run.model_validate_json(duplicate)
+    await store.aclose()
+
+    # Resume in a separate process with only the saved run ID and database.
+    resumed = invoke(tmp_path, "resume", run.run_id)
+    assert resumed["status"] == "COMPLETED" and resumed["verdict"] == "PASS"
+    assert resumed["usage"]["model_calls"] == resumed["usage"]["reads"] == 2
+    reopened = SQLiteStore(path)
+    saved = await reopened.load(run.run_id, run.owner)
+    assert saved.plan.model_dump_json() == plan.model_dump_json()
+    assert saved.plan.ref == plan.ref
+    first, second = saved.records["clear"], saved.records["service"]
+    assert first == paused.records["clear"]
+    assert first.observation.session_id != second.observation.session_id
+    assert second.refs == (first.ref,)
+    bundle = await reopened.report(run.run_id, run.owner)
+    report = bundle["report"]
+    assert report == saved.snapshot and report["plan_ref"] == plan.ref
+    assert bundle["manifest"]["snapshot"] == digest(report)
+    assert {c["check_id"]: c["refs"] for c in report["checks"]} == {
+        "clear": [first.ref],
+        "service": [second.ref, first.ref],
+    }
+    assert invoke(tmp_path, "resume", run.run_id) == resumed
+    assert await reopened.report(run.run_id, run.owner) == bundle
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("precondition", "verdict"), [(False, "FAIL"), (True, "INCONCLUSIVE")])
+async def test_dependent_check_requires_a_pass(tmp_path, precondition, verdict):
+    store = SQLiteStore(tmp_path / "runs.db")
+    plan = dependent_plan("defect", precondition=precondition)
+    run = await store.create(fixture(plan=plan))
+    done = await runner(store, run).drive(run)
+    assert done.status == "BLOCKED" and done.calls == done.reads == 1
+    assert list(done.records) == ["clear"]
+    report = (await store.report(run.run_id, run.owner))["report"]
+    assert report["verdict"] == done.records["clear"].assessment.verdict == verdict
+    skipped = next(c for c in report["checks"] if c["check_id"] == "service")
+    assert skipped["verdict"] == "INCONCLUSIVE" and skipped["gap"] == "UNMET_DEPENDENCY"
+    assert skipped["refs"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("offset", [-1, 600])
+async def test_prerequisite_outside_its_window_blocks_resume_before_a_new_call(tmp_path, offset):
+    store = SQLiteStore(tmp_path / "runs.db")
+    run = await store.create(fixture(plan=dependent_plan()))
+    paused = await runner(store, run).drive(run, steps=1)
+    job = runner(store, paused)
+    job.clock = lambda: after(paused.records["clear"].observation.observed_at, offset)
+    done = await job.drive(await store.load(run.run_id, run.owner))
+    assert done.status == "BLOCKED" and done.reason == "STALE_PRECONDITION"
+    assert done.calls == done.reads == 1 and list(done.records) == ["clear"]
+
+
+@pytest.mark.anyio
+async def test_dependent_observation_cannot_predate_a_pass(tmp_path):
+    store = SQLiteStore(tmp_path / "runs.db")
+    run = await store.create(fixture(plan=dependent_plan()))
+    paused = await runner(store, run).drive(run, steps=2)
+    record = paused.records.pop("service")
+    first = paused.records["clear"].observation.observed_at
+    for stamp in (after(first, -1), first):
+        fact = record.observation.model_copy(update={"started_at": stamp, "observed_at": stamp})
+        paused.pending = Scope(**fact.model_dump(include=set(Scope.model_fields)))
+        paused.pending_phase = "read"
+        if stamp < first:
+            with pytest.raises(RuntimeFailure) as error:
+                paused.accept(paused.plan.checks[0], fact, record.assessment, first)
+            assert error.value.code == "STALE_PRECONDITION" and "service" not in paused.records
+        else:
+            paused.accept(paused.plan.checks[0], fact, record.assessment, first)
+            assert paused.records["service"].observation.observed_at == first
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("damage", ["missing", "failed", "earlier"])
+async def test_finalization_rejects_invalid_prerequisite_evidence(tmp_path, damage):
+    store = SQLiteStore(tmp_path / "runs.db")
+    run = await store.create(fixture(plan=dependent_plan()))
+    paused = await runner(store, run).drive(run, steps=2)
+    original = paused.records.copy()
+    if damage == "missing":
+        del paused.records["clear"]
+    elif damage == "failed":
+        record = paused.records["clear"]
+        failed = record.assessment.model_copy(update={"verdict": "FAIL"})
+        paused.records["clear"] = record.model_copy(update={"assessment": failed})
+    else:
+        record = paused.records["service"]
+        earlier = after(paused.records["clear"].observation.observed_at, -1)
+        fact = record.observation.model_copy(update={"started_at": earlier, "observed_at": earlier})
+        paused.records["service"] = record.model_copy(update={"observation": fact, "checksum": digest(fact)})
+    before = paused.model_dump_json()
+    for _ in range(2):
+        with pytest.raises(RuntimeFailure) as error:
+            paused.finish(utc_now())
+        assert error.value.code == "CORRUPT_EVIDENCE" and paused.model_dump_json() == before
+    paused.records = original
+    paused.finish(utc_now())
+    assert paused.status == "FINALIZING" and paused.snapshot["verdict"] == "PASS"
 
 
 def test_cancel_is_terminal(tmp_path):

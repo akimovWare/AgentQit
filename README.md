@@ -13,8 +13,11 @@ facts that show what happened beyond the UI.
 Works with your existing coding agent through CLI or local MCP. Python 3.12,
 3.13, and 3.14; macOS and Linux. MIT licensed.
 
-Try the [offline autonomous checks](docs/autonomous.md) in this source version. Run
-`qa auto run demo --output json` to check two fictional observatory slots.
+The [offline autonomous checks](docs/autonomous.md) are available in this
+source checkout. The [PyPI 0.2.0 release](https://pypi.org/project/agentqit/0.2.0/)
+does not include them. From the repository root, run
+`uv run --frozen python examples/autonomous/prerequisites.py` to see two
+fictional observatory checks pass across a restart in two reads total.
 
 ## Why AgentQit
 

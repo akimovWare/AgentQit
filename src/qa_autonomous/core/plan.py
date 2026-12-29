@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
-from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
-from qa_autonomous.sdk.messages import Id, Message, Operation, Positive, Stamp, Text, digest, rejected
+from qa_autonomous.sdk.messages import (
+    Id,
+    Message,
+    Operation,
+    Positive,
+    Stamp,
+    Text,
+    UniqueJSON,
+    digest,
+    rejected,
+    validate_prerequisites,
+)
 
 
-class Check(Message):
+class Check(UniqueJSON, Message):
     check_id: Id
     criterion: Id
     requirement: Id
@@ -25,7 +35,7 @@ class Check(Message):
     precondition: bool = False
 
 
-class Plan(Message):
+class Plan(UniqueJSON, Message):
     goal: Annotated[str, Field(min_length=1, max_length=512)]
     project: Id
     source: Id
@@ -52,13 +62,7 @@ class Plan(Message):
             raise ValueError("A plan requires unique checks and a mandatory assertion")
         if any(limit is not None and len(nodes) > limit for limit in (self.max_calls, self.max_reads)):
             raise ValueError("Insufficient budget for the plan")
-        for deps in nodes.values():
-            if len(set(deps)) != len(deps) or not set(deps) <= nodes.keys():
-                raise ValueError("Invalid dependency")
-        try:
-            TopologicalSorter(nodes).prepare()
-        except CycleError as error:
-            raise ValueError("Cyclic plan") from error
+        validate_prerequisites(nodes)
         return self
 
 

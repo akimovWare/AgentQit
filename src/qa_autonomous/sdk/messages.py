@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
+from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
@@ -55,6 +56,25 @@ type Role = Literal["model", "tools", "source", "build", "store", "policy", "art
 
 class Message(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, serialize_by_alias=True)
+
+
+class UniqueJSON:
+    """Reject duplicate keys in raw plans and their envelopes before validation."""
+
+    @classmethod
+    def model_validate_json(cls, json_data: str | bytes | bytearray, **kwargs) -> Self:
+        def unique(pairs):
+            if len(dict(pairs)) != len(pairs):
+                raise ValueError("Duplicate JSON key")
+
+        try:
+            json.loads(json_data, object_pairs_hook=unique)
+        except (ValueError, RecursionError) as error:
+            raise ValidationError.from_exception_data(
+                cls.__name__, [{"type": "json_invalid", "loc": (), "ctx": {"error": str(error)}}]
+            ) from None
+        # Preserve strict JSON semantics, including arrays for tuple fields.
+        return super().model_validate_json(json_data, **kwargs)
 
 
 class Manifest(Message):
@@ -124,7 +144,7 @@ class Criterion(Message):
     rule_ref: Id
 
 
-class PlanCheck(Message):
+class PlanCheck(UniqueJSON, Message):
     check_id: Id
     criterion_ids: Annotated[Refs, Field(max_length=32)]
     risk: Text
@@ -136,10 +156,29 @@ class PlanCheck(Message):
     within_seconds: Positive
 
 
-class SubmitPlan(Message):
+def validate_prerequisites(nodes: dict[str, tuple[str, ...]]) -> None:
+    """Check the graph without reordering the submitted checks or their references."""
+    for deps in nodes.values():
+        if len(set(deps)) != len(deps) or not set(deps) <= nodes.keys():
+            raise ValueError("Invalid dependency")
+    try:
+        TopologicalSorter(nodes).prepare()
+    except CycleError as error:
+        raise ValueError("Cyclic plan") from error
+
+
+class SubmitPlan(UniqueJSON, Message):
     kind: Literal["submit_plan"]
     criteria: Annotated[tuple[Criterion, ...], Field(min_length=1, max_length=32)]
     checks: Annotated[tuple[PlanCheck, ...], Field(min_length=1, max_length=32)]
+
+    @model_validator(mode="after")
+    def valid_graph(self) -> Self:
+        nodes = {c.check_id: c.prerequisites for c in self.checks}
+        if len(nodes) != len(self.checks):
+            raise ValueError("A plan requires unique checks")
+        validate_prerequisites(nodes)
+        return self
 
 
 class Action(Message):
@@ -172,7 +211,7 @@ class Stop(Message):
     detail: Text
 
 
-class Decision(Message):
+class Decision(UniqueJSON, Message):
     schema_id: Literal["qa.decision/v1"] = Field(alias="schema")
     plan_version: Positive
     proposal: Annotated[SubmitPlan | Action | Finding | Claim | Stop, Field(discriminator="kind")]
@@ -196,7 +235,7 @@ class Usage(Message):
         return None
 
 
-class Reply(Address):
+class Reply(UniqueJSON, Address):
     schema_id: Literal["qa.reply/v1"] = Field(alias="schema")
     decision: Decision
     usage: Usage

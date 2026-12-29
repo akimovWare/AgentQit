@@ -16,8 +16,9 @@ from qa_autonomous.adapters.bridge import BridgeModel, LocalProcess
 from qa_autonomous.adapters.local import Observatory, Rehearsal, load_profile, make_plan, read_brief
 from qa_autonomous.adapters.sqlite import SQLiteStore
 from qa_autonomous.core.engine import Runner, new_run
-from qa_autonomous.core.plan import Plan
-from qa_autonomous.sdk.messages import Fact, Reply, Step, digest, utc_now
+from qa_autonomous.core.plan import Check, Plan
+from qa_autonomous.sdk import SubmitPlan
+from qa_autonomous.sdk.messages import Fact, PlanCheck, Reply, Step, digest, utc_now
 from qa_autonomous.sdk.registry import Pin, fingerprint, inspect_provider
 from qa_runtime.errors import RuntimeFailure
 
@@ -142,21 +143,121 @@ def test_static_inventory_before_import(tmp_path, monkeypatch):
     point.load.assert_not_called()
 
 
-def test_invalid_dependency_graph():
-    plan = make_plan(read_brief("demo"), "pass")
-    for dep in ("service", "missing"):
-        data = plan.model_dump(mode="json")
-        data["checks"][0]["prerequisites"] = [dep]
-        data["checks"][1]["prerequisites"] = ["clear"]
-        with pytest.raises(ValidationError):
-            Plan.model_validate_json(json.dumps(data))
+@pytest.fixture(params=[Plan, SubmitPlan])
+def linked_plan(request):
+    data = make_plan(read_brief("demo"), "pass").model_dump(mode="json")
+    if request.param is SubmitPlan:
+        data = {
+            "kind": "submit_plan",
+            "criteria": [
+                {
+                    "criterion_id": "availability",
+                    "source_refs": ["almanac"],
+                    "expectation": "Only open slots are available.",
+                    "mandatory": True,
+                    "rule_ref": "slots",
+                }
+            ],
+            "checks": [
+                {
+                    "check_id": check["check_id"],
+                    "criterion_ids": ["availability"],
+                    "risk": check["risk"],
+                    "technique": check["technique"],
+                    "precondition_refs": [],
+                    "action_refs": ["preview"],
+                    "prerequisites": [],
+                    "expected_refs": [check["rule"]],
+                    "within_seconds": 30,
+                }
+                for check in data["checks"]
+            ],
+        }
+    data["checks"][1]["prerequisites"] = ["clear"]
+    return request.param, data
+
+
+def test_only_prerequisites_round_trip(linked_plan):
+    model, data = linked_plan
+    data["checks"].reverse()
+    parsed = model.model_validate_json(json.dumps(data))
+    assert parsed.checks[0].prerequisites == ("clear",)
+    assert json.loads(parsed.model_dump_json(by_alias=True)) == data
+    assert model(**parsed.model_dump()) == parsed
+
+
+@pytest.mark.parametrize(("check", "plan", "required"), [(Check, Plan, False), (PlanCheck, SubmitPlan, True)])
+def test_prerequisite_metadata_matches_the_schema(check, plan, required):
+    field = check.model_fields["prerequisites"]
+    assert field.is_required() is required
+    assert field.alias is field.validation_alias is field.serialization_alias is None
+    for mode in ("validation", "serialization"):
+        schema = plan.model_json_schema(mode=mode)["$defs"][check.__name__]
+        assert schema["additionalProperties"] is False
+        assert ("prerequisites" in schema["required"]) is required
+        assert schema["properties"]["prerequisites"]["type"] == "array"
+        assert set(schema["properties"]) == set(check.model_fields)
+
+
+@pytest.mark.parametrize("keep_original", [False, True])
+def test_unknown_check_field_is_rejected(linked_plan, keep_original):
+    model, data = linked_plan
+    check = data["checks"][1]
+    check["unexpected"] = ["clear"]
+    if not keep_original:
+        del check["prerequisites"]
+    with pytest.raises(ValidationError) as error:
+        model.model_validate_json(json.dumps(data))
+    assert any(e["type"] == "extra_forbidden" and e["loc"] == ("checks", 1, "unexpected") for e in error.value.errors())
+
+
+def test_duplicate_json_key_cannot_remove_a_prerequisite(linked_plan):
+    model, data = linked_plan
+    raw = json.dumps(data).replace('"prerequisites": ["clear"]', '"prerequisites": ["clear"], "prerequisites": []')
+    with pytest.raises(ValidationError, match="Duplicate JSON key"):
+        model.model_validate_json(raw)
+    if model is SubmitPlan:
+        reply = asyncio.run(Rehearsal().decide(step())).model_dump(mode="json")
+        reply["decision"]["proposal"] = "placeholder"
+        with pytest.raises(ValidationError, match="Duplicate JSON key"):
+            Reply.model_validate_json(json.dumps(reply).replace('"placeholder"', raw).encode())
+
+
+@pytest.mark.parametrize(
+    ("index", "changes"),
+    [
+        (0, {"prerequisites": ["service"]}),
+        (1, {"prerequisites": ["missing"]}),
+        (1, {"prerequisites": ["clear", "clear"]}),
+        (1, {"check_id": "clear", "prerequisites": []}),
+    ],
+    ids=["cycle", "unknown", "duplicate", "repeated_id"],
+)
+def test_invalid_dependency_graph(linked_plan, index, changes):
+    model, data = linked_plan
+    data["checks"][index].update(changes)
+    with pytest.raises(ValidationError):
+        model.model_validate_json(json.dumps(data))
+
+
+def test_independent_check_default_is_host_only(linked_plan):
+    model, data = linked_plan
+    del data["checks"][0]["prerequisites"]
+    if model is Plan:
+        assert model.model_validate_json(json.dumps(data)).checks[0].prerequisites == ()
+    else:
+        with pytest.raises(ValidationError, match="prerequisites"):
+            model.model_validate_json(json.dumps(data))
 
 
 def test_prerequisites_survive_a_round_trip_and_bind_the_plan():
     original = make_plan(read_brief("demo"), "pass")
+    assert original.ref == "plan-a6d5d089483c953761136f9efc5848d848914619b37848437bb320b99fe1dbdd"
     body = original.model_dump(mode="json")
     body["checks"][1]["prerequisites"] = [body["checks"][0]["check_id"]]
     linked = Plan.model_validate_json(json.dumps(body))
     assert linked.checks[1].prerequisites == (linked.checks[0].check_id,)
     assert linked.ref != original.ref
+    assert linked.ref == "plan-" + digest(body)
+    assert linked.ref == "plan-53ba53e014931a55d59049463c1645dab0269c59fca8e3544a13125120a34cdf"
     assert Plan.model_validate_json(linked.model_dump_json()) == linked

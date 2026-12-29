@@ -88,6 +88,46 @@ propose one action. Version one of the read loop accepts a proposal matching
 the selected check or a stop. Other proposal shapes are reserved for planning
 and review adapters and cannot authorize execution.
 
+### Require one check to pass before another
+
+Use `prerequisites` on the dependent check. For example, give `service` the
+field `"prerequisites": ["clear"]` to check a maintenance slot only after an
+open slot has passed. The runner follows these links even when `service`
+appears first in the plan. It requires a fresh `PASS` from every listed check.
+If `clear` fails or is inconclusive, the runner skips `service` without a
+model call or read. The report marks it `INCONCLUSIVE` with the gap
+`UNMET_DEPENDENCY`. A clock rollback before the prerequisite observation
+or an expired observation blocks resume with `STALE_PRECONDITION`. Checks
+can share a timestamp when the earlier observation was already recorded.
+
+Run the [offline Python example](../examples/autonomous/prerequisites.py)
+from the repository root with the development dependencies installed.
+
+```sh
+uv run --frozen python examples/autonomous/prerequisites.py
+```
+
+The example builds a validated `Plan`, saves one observation with
+`Runner.drive(..., steps=1)`, then reopens a temporary SQLite database.
+Only `clear` is recorded before resume. Both checks pass in two reads total.
+The report keeps the original `plan_ref` and lists the evidence for `service`
+followed by the evidence for `clear` in the dependent check's `refs`.
+The [plan contract](compatibility.md#optional-autonomous-checks-and-single-attempt-reads)
+also applies to provider proposals. The CLI observatory brief cannot set these links.
+
+The [external provider example](../examples/autonomous/submit_plan.py) uses
+only `SubmitPlan` from `qa_autonomous.sdk`. It builds a proposal with Python
+tuples and checks the JSON round trip without running any operation.
+
+```sh
+uv run --frozen python examples/autonomous/submit_plan.py
+```
+
+If finalization rejects corrupt evidence, the run retains its prior state.
+Reload a verified checkpoint before retrying finalization. Do not replay a pending operation.
+
+### Connect a reader
+
 Use `PythonReader` with an entered `qa_runtime.api.AgentQit` or `MCPReader`
 with an authenticated client. Both require a pinned read definition and a
 digest of the resolved input. The host must bind the endpoint, environment,

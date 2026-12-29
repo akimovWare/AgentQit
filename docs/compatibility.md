@@ -194,7 +194,17 @@ Older versions reject the new field. Remove it only when single-attempt
 delivery is no longer required. Never resume a pinned run with a different
 provider or profile revision.
 
-For plans created with this experimental API, a check's `prerequisites` lists
-the IDs of other checks that must pass before it can run. Unknown references
-and cycles are rejected when the host loads the plan. Keep the plan and the
-provider schema pinned for the lifetime of a run.
+In an executable `Plan` or an SDK `SubmitPlan` proposal, `prerequisites` is
+the only field for dependencies between checks. Its JSON value is an array
+of unique check IDs from the same plan. Use `[]` for an independent check.
+The host's `Check` defaults to an empty tuple in Python. An SDK proposal
+requires an explicit tuple in Python or an array in JSON. Both forms reject
+unknown fields, duplicate check IDs, unknown references and cycles. Pass
+raw JSON to `model_validate_json` so repeated keys are rejected before
+conversion to a dictionary can discard an earlier value.
+
+The order of checks and their prerequisite lists is preserved in the plan
+JSON and contributes to `Plan.ref`. Changing a link requires a new run.
+Keep the plan and provider schema pinned for the lifetime of a run. Resume
+uses the saved plan and leaves published snapshots unchanged. See the
+[offline example](autonomous.md#require-one-check-to-pass-before-another).
