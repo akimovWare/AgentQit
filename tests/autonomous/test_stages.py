@@ -280,7 +280,8 @@ def test_final_turn_may_record_completion_without_authorizing_another_call():
 
 
 def test_an_open_question_defers_the_summary_choice():
-    assert view(READ, RISK).propose(BRIEF).rejected[0].reason == "OPEN_OBLIGATIONS"
+    for ready in (True, False):
+        assert view(READ, RISK, sources_ready=ready).propose(BRIEF).rejected[0].reason == "OPEN_OBLIGATIONS"
     assert view(READ, RISK.model_copy(update={"eligible": False})).propose(BRIEF).facts_only == {"report"}
 
 
@@ -306,3 +307,19 @@ def test_clarifying_text_reuses_the_receipt_but_a_challenged_observation_cannot(
     assert view(*history, clarify, *corrected.events, active=None).next().stage == "audit"
     contested = READ.model_copy(update={"eligible": False})
     assert not view(contested, *history[1:], clarify, active=None).propose(SKIP).accepted
+
+
+def test_expired_only_receipt_after_resuming_leaves_the_target_open():
+    finished = view(READ, active="execute").decide((COMPLETE, SKIP))
+    resumed = StageEvent(
+        stage="execute", status="resumed", order=5, turn=4, revision="v1", reason="Clarify the coverage claim"
+    )
+    expired = READ.model_copy(update={"eligible": False})
+    state = view(expired, *finished.events, resumed, turn=4, active=None)
+    assert (state.next().stage, state.next().targets) == ("execute", ("A",))
+    result = state.decide((SKIP, COMPLETE))
+    assert not result.events
+    assert [r.reason for r in result.rejected] == ["EXPLORATION_NOT_READY", "OPEN_OBLIGATIONS"]
+    exploration = view(expired, active="explore")
+    assert exploration.finish("No current observation").status == "needs_decision"
+    assert not exploration.propose(SKIP).accepted

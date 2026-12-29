@@ -477,13 +477,17 @@ def project(events: Iterable[Observation | StageEvent], *, revision: str, budget
 def _coverage(
     work: Work, observations: tuple[Observation, ...], latest: dict[Stage, StageEvent], resumed: dict[Stage, int]
 ) -> Progress:
+    questions = [o for o in observations if o.eligible and o.kind == "question"]
     if work.unread_changes or not work.sources_ready:
-        return Progress(sources=work.unread_changes)
-    eligible = [o for o in observations if o.eligible]
-    questions = [o for o in eligible if o.kind == "question"]
+        return Progress(sources=work.unread_changes, questions=bool(questions))
     if work.inapplicable and not questions:
         return Progress()
-    verified = {target: o.order for o in eligible if o.role == "verification" for target in o.verifies or (o.check,)}
+    verified = {
+        target: o.order
+        for o in observations
+        if o.eligible and o.role == "verification"
+        for target in o.verifies or (o.check,)
+    }
     missing = tuple(check for check in work.required if check not in verified)
     design = work.design_gaps if work.design_gaps and "design" not in resumed else None
     if not work.design_ready or not work.required:
