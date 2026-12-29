@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Protocol
 
@@ -60,7 +61,12 @@ class Host(FixtureHost, Protocol):
 
 
 def select_cases(
-    feature: Feature, design: Design, inventory: Inventory, observe: tuple[str, ...] | None
+    feature: Feature,
+    design: Design,
+    inventory: Inventory,
+    observe: tuple[str, ...] | None,
+    *,
+    pins: Mapping[str, str] | None = None,
 ) -> tuple[Scenario, ...]:
     """Recheck the original proposal before narrowing it to authorized reads."""
     if design.feature_ref != feature.ref:
@@ -84,6 +90,9 @@ def select_cases(
     for case in cases:
         if not case.vector or case.capabilities != (objectives[case.vector.objective].capability,):
             raise rejected("UNBOUND_CASE_STEP")
+        required = objectives[case.vector.objective].source_pins
+        if required and (not isinstance(pins, Mapping) or any(pins.get(ref) != rev for ref, rev in required)):
+            raise rejected("UNVERIFIED_SOURCE")
         inventory.resolve(case.capabilities[0])
     return cases
 
@@ -97,11 +106,17 @@ class Executor:
     max_steps: int | None = None
 
     async def run(
-        self, run: str, feature: Feature, design: Design, *, observe: tuple[str, ...] | None = None
+        self,
+        run: str,
+        feature: Feature,
+        design: Design,
+        *,
+        observe: tuple[str, ...] | None = None,
+        pins: Mapping[str, str] | None = None,
     ) -> Result:
         _ID.validate_python(run, strict=True)
         _ID.validate_python(self.actor, strict=True)
-        cases = select_cases(feature, design, self.inventory, observe)
+        cases = select_cases(feature, design, self.inventory, observe, pins=pins)
         executor = self if observe is None else replace(self, transitions=())
         if (self.inventory.gaps and observe is None) or (
             self.max_steps is not None and (type(self.max_steps) is not int or self.max_steps < 0)

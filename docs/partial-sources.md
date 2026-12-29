@@ -7,13 +7,17 @@ a truncated or uncertain snapshot. That flag still blocks every execution.
 
 ## Run the offline example
 
-From a checkout with the development dependencies installed, run
+From a checkout with the development dependencies installed, run the
+[partial counter example](../examples/autonomous/partial_sources.py) and its companion test.
 
 ```sh
-uv run --offline --frozen pytest -q tests/autonomous/test_partial_sources.py::test_partial_cycle_revisits_only_b_and_preserves_a
+uv run --offline --frozen python examples/autonomous/partial_sources.py
+uv run --offline --frozen pytest -q tests/autonomous/test_partial_sources.py
 ```
 
-The [test](../tests/autonomous/test_partial_sources.py) uses the
+The example uses [Workflow](qa-workflow.md) to keep the first reading as
+the contract returns. The [cycle test](../tests/autonomous/test_partial_sources.py)
+also exercises a separate exploratory reading. Both use the
 [ticket counter](../examples/autonomous/feature_cycle.py), a real
 `FeatureAgent`, its executor and a temporary journal. The empty counter
 returns `False` once. The host investigates a different counter, audits the
@@ -51,6 +55,22 @@ released = Objective(name="released", source="rule", capability="released", fact
   keys. Old documents omit both optional fields and preserve their fingerprints.
   Older readers reject documents containing the new fields.
 
+## Keep confirmation separate from the assignment
+
+The host verifies the current revisions and supplies the same `pins` mapping
+to `from_feature` and execution. Never derive confirmation from a proposed
+plan or copy the required pairs as proof. Keep these Python calls in trusted
+host code. A mapping correlates revisions and cannot authenticate the caller.
+The host remains responsible for access, the operation and lease, and journal
+verification. A workflow proposal carries no pins or permission.
+
+`FeatureAgent.execute`, `FeatureAgent.run` and direct `Executor.run` accept
+the keyword `pins=`. For any selected objective with explicit assignments,
+missing or mismatched confirmation raises `UNVERIFIED_SOURCE` before the
+executor contacts the host. This applies to full runs too. The audit checks
+the whole snapshot before proposing work. Execution checks each selected
+binding. A successful read alone cannot establish coverage.
+
 ## Follow the existing audit
 
 1. Call `task = await agent.inspect(key)`. Pass the original task to
@@ -60,7 +80,7 @@ released = Objective(name="released", source="rule", capability="released", fact
    `sources`. A globally incomplete snapshot or an unverified binding cannot
    authorize an independent read.
 2. On `step = audit.next(now)` with stage `execute`, use
-   `await agent.execute(audit.run, task, observe=step.targets)`. The agent
+   `await agent.execute(audit.run, task, observe=step.targets, pins=pins)`. The agent
    rechecks the inspected task, source snapshot and inventory. The executor
    rejects a mixed selection containing a blocked check before any read.
    Selected reads require ready fixtures and disable write transitions.
@@ -80,7 +100,6 @@ released = Objective(name="released", source="rule", capability="released", fact
 Evidence for an explicitly scoped check binds the actual pinned content,
 criterion, vector, operation definition, subject, run, task, feature revision
 and build. An unrelated input can return without resetting that evidence.
-Changed bindings retire prior facts while keeping journal history. Repeated
-matching passes within the previous observation window preserve a justified
-exploration skip. A change of result, expiry or challenge still requires
-review. Keep the same pinned runtime throughout a run.
+Changed bindings retire prior facts while keeping journal history.
+Use `Workflow.update` for equivalent repeats and independent review.
+Keep the same pinned runtime throughout a run.

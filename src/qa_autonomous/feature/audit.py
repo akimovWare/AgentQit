@@ -244,28 +244,17 @@ class Audit(Message):
     def record(self, fact: Evidence) -> Self:
         if fact.scope != self.scope(fact.check):
             raise rejected("EVIDENCE_SCOPE_MISMATCH")
-        previous = None
         for prior in self.facts:
             if prior == fact:
                 return self
             if set(prior.refs).intersection(fact.refs):
                 raise rejected("DUPLICATE_EVIDENCE")
-            if prior.scope == fact.scope:
-                if fact.observed_at < prior.observed_at:
-                    return self
-                if prior.refs[0] not in self.retired:
-                    previous = prior
+            if prior.scope == fact.scope and fact.observed_at < prior.observed_at:
+                return self
         if any(fact.check in c.affected and fact.observed_at <= c.at for c in self.challenges):
             return self
-        repeated = (
-            previous
-            and previous.verdict == fact.verdict == "PASS"
-            and previous.valid_until > fact.observed_at
-            and previous.substantive
-            and (previous.expected, previous.actual) == (fact.expected, fact.actual)
-        )
         exploration = self.exploration
-        if exploration and exploration.startswith("Skipped:") and not repeated:
+        if exploration and exploration.startswith("Skipped:"):
             exploration = None
         return self.model_copy(update={"facts": (*self.facts, fact), "exploration": exploration})
 

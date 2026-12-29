@@ -14,6 +14,7 @@ from qa_autonomous.feature.audit_inputs import collect, from_feature
 from qa_autonomous.feature.design import TableDesigner, observable_cases
 from qa_autonomous.feature.fixtures import State, Transition
 from qa_autonomous.feature.runner import Executor
+from qa_autonomous.feature.workflow import Proposal, Review, Workflow
 from qa_autonomous.sdk.design import Feature, Gap, Scenario, Value
 from qa_autonomous.sdk.messages import digest, utc_now
 from qa_runtime.errors import RuntimeFailure
@@ -66,7 +67,7 @@ def plan(task, pins=PINS, *, reserve_probe=True):
 
 async def observe(agent, host, task, audit, targets, question=None):
     host.audit = audit
-    result = (await agent.execute(audit.run, task, observe=targets)).result
+    result = (await agent.execute(audit.run, task, observe=targets, pins=dict(audit.pins))).result
     assert result.verdict == "INCONCLUSIVE"
     assert [row.case for row in result.outcomes] == list(targets)
     assert all(row.verdict == "PASS" and not row.receipts for row in result.outcomes)
@@ -137,13 +138,15 @@ async def test_denied_before_any_execution(local, issue):
     else:
         assert b not in plan(task).next(utc_now()).targets
         with pytest.raises(RuntimeFailure):
-            await Executor(host, task.inventory, "local").run("trial", task.feature, task.design, observe=selection)
+            await Executor(host, task.inventory, "local").run(
+                "trial", task.feature, task.design, observe=selection, pins=PINS
+            )
 
     def denied(prepared):
         pytest.fail("No execution context may open")
 
     with pytest.raises(RuntimeFailure) as error:
-        await replace(agent, execution=denied).execute("trial", task, observe=selection)
+        await replace(agent, execution=denied).execute("trial", task, observe=selection, pins=PINS)
     if issue in {"deleted", "restored"}:
         assert error.value.code == "SOURCE_MOVED"
     if issue == "tampered":
@@ -164,7 +167,7 @@ async def test_other_revision_cannot_satisfy_an_old_assignment(local):
     returned["objectives"][1]["source_pins"] = (*BASE, ("b", "r5"))
     host.feature = Feature.model_validate(returned)
     with pytest.raises(RuntimeFailure) as error:
-        await agent.execute("trial", task, observe=(a,))
+        await agent.execute("trial", task, observe=(a,), pins=PINS)
     assert error.value.code == "SOURCE_MOVED"
     fresh = await agent.inspect("tickets")
     for pins in (PINS, PINS | {"b": "r4"}):
@@ -249,7 +252,7 @@ async def test_designer_cannot_shorten_a_host_assignment(local):
     assert task.feature.objectives[1].source_pins == (*BASE, ("b", "r4"))
     assert plan(task).next(utc_now()).targets == (a,)
     with pytest.raises(RuntimeFailure):
-        await agent.execute("trial", task, observe=(b,))
+        await agent.execute("trial", task, observe=(b,), pins=PINS)
     assert not host.store.records()
 
 
@@ -381,6 +384,116 @@ async def test_partial_read_cannot_use_an_available_write_transition(local):
     host.current, host.authorize = current, denied
     executor = Executor(host, task.inventory, "local", transitions=(move,))
     selection = plan(task).next(utc_now()).targets
-    result = await executor.run("trial", task.feature, task.design, observe=selection)
+    result = await executor.run("trial", task.feature, task.design, observe=selection, pins=PINS)
     assert result.outcomes[0].reason == "NO_PREPARATION_PATH"
     assert not result.outcomes[0].receipts and not host.store.records()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("pins", [None, {}, PINS, PINS | {"b": "r5"}, {"b": "r4", "change": "c8"}])
+@pytest.mark.parametrize("full", [False, True])
+async def test_restored_text_requires_independent_confirmation_before_any_port(local, pins, full):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot(available=True))
+    task = await agent.inspect("tickets")
+    selection = None if full else (task.design.proposal.cases[1].name,)
+    host.audit = plan(task, pins or {})
+    assert host.audit.next(utc_now()).stage == "sources"
+
+    def denied(*args):
+        pytest.fail("No snapshot, execution context or host call before pin verification")
+
+    host.ready = host.acquire = host.read = denied
+    agent = replace(agent, snapshot=denied, execution=denied)
+    options = {} if pins is None else {"pins": pins}
+    with pytest.raises(RuntimeFailure) as error:
+        await agent.execute("trial", task, observe=selection, **options)
+    assert error.value.code == "UNVERIFIED_SOURCE"
+    with pytest.raises(RuntimeFailure) as error:
+        await Executor(host, task.inventory, "local").run(
+            "trial", task.feature, task.design, observe=selection, **options
+        )
+    assert error.value.code == "UNVERIFIED_SOURCE"
+    assert not host.store.records()
+
+
+@pytest.mark.anyio
+async def test_workflow_follows_verified_materials_and_reviews_only_after_recovery(local):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot())
+    task = await agent.inspect("tickets")
+    a, b = (case.name for case in task.design.proposal.cases)
+    flow = Workflow(audit=plan(task), budget=6, independent=True)
+    flow, step = flow.propose(Proposal(stage="execute", check=a), utc_now())
+    observed = await observe(agent, host, task, flow.audit, step.targets)
+    flow = flow.update(observed, utc_now())
+    assert flow.report(utc_now()).verdict == "INCONCLUSIVE"
+    assert flow.report(utc_now()).next.targets == ("b",)
+    host.feature = Feature.model_validate(snapshot(available=True))
+    task = await agent.inspect("tickets")
+    flow = flow.update(flow.audit.revised(plan(task, PINS | {"b": "r4"})), utc_now())
+    flow = Workflow.model_validate_json(flow.model_dump_json())
+    assert flow.next(utc_now()).targets == (b,)
+    flow, step = flow.propose(Proposal(stage="execute", check=b), utc_now())
+    collected = await observe(agent, host, task, flow.audit, step.targets)
+    flow = flow.update(collected.skip_exploration("Both counters were checked.", utc_now()), utc_now())
+    assert flow.report(utc_now()).stop == "REVIEW_INCOMPLETE"
+
+    async def approve(screen):
+        assert screen.history == collected.facts and not screen.gaps
+        return Review(snapshot=digest(screen), decision="approve")
+
+    reviewed = await flow.review(approve)
+    assert reviewed.report(utc_now()).verdict == "PASS"
+    assert [f.check for f in reviewed.audit.facts] == [a, b]
+    assert len(host.store.records()) == 2
+
+
+@pytest.mark.anyio
+async def test_collect_never_extends_reviewer_approval_or_reuses_changed_material(local):
+    agent, host = local
+    data = snapshot(available=True)
+    host.feature = Feature.model_validate(data)
+    task = await agent.inspect("tickets")
+    pins = PINS | {"b": "r4"}
+    initial = plan(task, pins)
+    now, later, end, extended = (f"2026-03-16T00:00:{second}Z" for second in ("10", "15", "20", "25"))
+
+    async def read(audit, at, until):
+        host.audit = audit
+        result = (await agent.execute("trial", task, pins=pins)).result
+
+        def verify(scope, reading):
+            assert host.verify(scope, reading)
+            return at, until
+
+        return collect(audit, task, result, oracle=host.oracle, verify=verify, now=at)
+
+    async def approve(screen):
+        return Review(snapshot=digest(screen), decision="approve")
+
+    ready = (await read(initial, now, end)).skip_exploration("Both counters were checked.", now)
+    approved = await Workflow(audit=ready, budget=4, independent=True).review(approve, clock=lambda: now)
+    same = approved.update(await read(ready, later, end), later)
+    assert same.report(later).verdict == "PASS" and same.report(end).verdict == "INCONCLUSIVE"
+    moved = approved.update(await read(ready, later, extended), later)
+    assert moved.approved is None and moved.report(later).stop == "REVIEW_INCOMPLETE"
+    assert moved.report(later).verdict == moved.report(end).verdict == "INCONCLUSIVE"
+    data["sources"][-1]["excerpt"] = "Hold two adjacent seats."
+    host.feature = Feature.model_validate(data)
+    revised = ready.revised(plan(await agent.inspect("tickets"), pins))
+    changed = approved.update(revised, later)
+    assert changed.report(later).verdict == "INCONCLUSIVE" and changed.approved is None
+    assert changed.next(later).targets == (ready.targets[1].check,)
+
+
+@pytest.mark.anyio
+async def test_partial_sources_demo_uses_one_record_per_counter(tmp_path, monkeypatch):
+    folder = Path(__file__).parents[2] / "examples/autonomous"
+    monkeypatch.syspath_prepend(str(folder))
+    demo = run_path(str(folder / "partial_sources.py"))
+    partial, complete = await demo["run"](tmp_path)
+    assert partial.verdict == "INCONCLUSIVE" and partial.next.targets == ("b",)
+    assert complete.verdict == "PASS" and complete.history[:1] == partial.history
+    assert len(complete.history) == len(RunStore(tmp_path).records()) == 2
+    assert [r.target.subject for r in complete.checks] == ["seat-0", "seat-1"]

@@ -31,6 +31,21 @@ cycle revisits only that check, and two fresh readings confirm the defect.
 The temporary journal is removed on exit. See the [steps and JSON report](docs/feature-audit.md)
 and the [cycle tests](tests/autonomous/test_audit_inputs.py).
 
+### Quick start with partial sources and independent review
+
+Try two more local examples from the same checkout.
+
+```sh
+uv run --frozen python examples/autonomous/partial_sources.py
+uv run --frozen python examples/autonomous/review_cycle.py
+```
+
+With a [missing contract](docs/partial-sources.md), the first report is
+`INCONCLUSIVE`. Restoring the contract unlocks one more check and keeps
+the first observation. In the [review workflow](docs/qa-workflow.md),
+a local reviewer challenges one result. Only that counter is read again
+after restart.
+
 ## Why AgentQit
 
 - **Load project knowledge on demand.** The agent searches your operation catalog

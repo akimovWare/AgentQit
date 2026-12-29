@@ -17,6 +17,11 @@ a question and investigates it. A local reviewer challenges the first
 counter. After a restart only that counter is read again. The second review
 can approve the new snapshot. The temporary journal is removed on exit.
 
+For a [partially available snapshot](partial-sources.md), the host passes
+verified `pins=` to both planning and execution. See the
+[recovery example](../examples/autonomous/partial_sources.py) for how
+`Workflow.update` preserves an independent observation across revisions.
+
 ## Follow the existing graph
 
 Start with an authenticated `Audit`, for example from `from_feature` or
@@ -87,6 +92,9 @@ design or completed exploration starts at the supplied audit's boundary.
 A new receipt for the same current, uncontested pass retains the original
 decision and adds history. A changed binding, expiry, expectation, actual
 value, status, reason or prerequisite outcome requires reassessment.
+Only journal references and `observed_at` may differ on an equivalent pass.
+Moving `valid_until` in either direction invalidates approval, even when the
+duration stays the same. A repeat cannot extend the prior approval.
 
 Call `flow = flow.discover("A", question, now)` to register a new risk on A,
 or use `None` for a general question. The text appears in `report.questions`

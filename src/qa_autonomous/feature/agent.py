@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field, replace
 
@@ -65,12 +65,14 @@ class FeatureAgent:
         task = Prepared(feature, proposal, await self.inventory(proposal))
         return replace(task, _approved_stamp=task.stamp)
 
-    async def execute(self, run: str, task: Prepared, *, observe: tuple[str, ...] | None = None) -> Assessment:
+    async def execute(
+        self, run: str, task: Prepared, *, observe: tuple[str, ...] | None = None, pins: Mapping[str, str] | None = None
+    ) -> Assessment:
         """A selected follow-up is observation only, even when the executor has write transitions."""
         task.require_approved()
         if task.gaps and observe is None:
             return Assessment(design=task.design, gaps=task.gaps, result=None)
-        select_cases(task.feature, task.design, task.inventory, observe)
+        select_cases(task.feature, task.design, task.inventory, observe, pins=pins)
         fresh = await self.snapshot(task.feature.key)
         if fresh.ref != task.feature.ref:
             raise rejected("SOURCE_MOVED")
@@ -80,11 +82,13 @@ class FeatureAgent:
         async with self.execution(current) as executor:
             if executor.inventory != current.inventory:
                 raise rejected("INVENTORY_MOVED")
-            if observe is None:
+            if pins is not None:
+                result = await executor.run(run, fresh, current.design, observe=observe, pins=pins)
+            elif observe is None:
                 result = await executor.run(run, fresh, current.design)
             else:
                 result = await executor.run(run, fresh, current.design, observe=observe)
         return Assessment(design=task.design, gaps=current.gaps, result=result)
 
-    async def run(self, key: str, run: str) -> Assessment:
-        return await self.execute(run, await self.inspect(key))
+    async def run(self, key: str, run: str, *, pins: Mapping[str, str] | None = None) -> Assessment:
+        return await self.execute(run, await self.inspect(key), pins=pins)
