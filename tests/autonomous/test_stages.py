@@ -481,8 +481,8 @@ def test_new_question_outranks_an_action_but_an_old_discovery_cannot_be_reused()
     assert turn.next.stage == "execute" and turn.events[0].ref == risk.ref
     resumed = StageEvent(stage="explore", status="resumed", order=6, turn=4, revision="v1", reason="Try again")
     probe = view(READ, risk, resumed, active=None, turn=4, pending_actions=("read",))
-    assert probe.advance().next.stage == "explore"
-    assert probe._discovery is None
+    waiting = probe.advance()
+    assert waiting.next.stage == "explore" and not waiting.events
 
 
 def test_no_plan_audit_response_can_request_review_without_any_reads():
@@ -842,3 +842,48 @@ def test_planning_return_preserves_every_outcome_and_replays_only_the_surviving_
     assert resumed.next() == plan.priority and resumed.facts_only == {"report"}
     assert resumed.plan((back,)).rejected == (Refusal(proposal=back, reason="FRESH_BASIS_REQUIRED"),)
     assert resumed.advance().next.targets == ("B",)
+
+
+@pytest.mark.parametrize(
+    ("sample", "changes"),
+    [
+        (WORK, {"required": ("A", "A")}),
+        (WORK, {"blocked": ("B",)}),
+        (READ, {"check": None}),
+        (RISK, {"role": "verification"}),
+        (DESIGN, {"status": "facts_only"}),
+        (DESIGN, {"status": "reopened"}),
+        (DESIGN, {"status": "resumed", "ref": "f"}),
+        (DESIGN, {"reason": " "}),
+    ],
+)
+def test_inconsistent_journal_inputs_are_rejected_before_projection(sample, changes):
+    with pytest.raises(ValidationError):
+        type(sample).model_validate(sample.model_dump() | changes)
+
+
+@pytest.mark.parametrize(
+    ("facts", "reason"),
+    [
+        ({"required": (), "no_target": True}, "No applicable test target"),
+        ({"required": ("A", "B"), "blocked": ("B",)}, "Report unresolved obligations"),
+    ],
+)
+def test_a_report_preserves_the_reviewed_limitation_and_cannot_close_without_review(facts, reason):
+    journal = (READ.model_copy(update={"verifies": ("A", "B")}),) if facts.get("blocked") else ()
+    initial = view(*journal, active="execute", **facts)
+    assert "B" not in initial.verified
+    probe = initial.advance(finish=True)
+    journal += probe.events
+    review = view(*journal, active=None, **facts).advance(finish=True)
+    assert review.review_required and review.next.stage == "audit"
+    journal += review.events
+    audit = view(*journal, active=None, audit_ready=True, **facts)
+    journal += (audit.finish("Reviewed the limitation"),)
+    report = view(*journal, active=None, audit_ready=True, **facts).start()
+    assert (report.stage, report.reason) == ("report", reason)
+    journal += (StageEvent.model_validate_json(report.model_dump_json()),)
+    with pytest.raises(RuntimeFailure) as error:
+        view(*journal, active=None, **facts).finish("Publish")
+    assert error.value.code == "OPEN_OBLIGATIONS"
+    assert view(*journal, active=None, audit_ready=True, **facts).finish("Recorded").status == "completed"

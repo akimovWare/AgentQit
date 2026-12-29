@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
-from types import MappingProxyType
-from typing import Literal, get_args
+from typing import Literal
 
 from pydantic import TypeAdapter, ValidationError
 
+from qa_autonomous.sdk._stage_projection import Projection as _Projection
+from qa_autonomous.sdk._stage_projection import reread as reread
 from qa_autonomous.sdk.basis import fresh_bases
 from qa_autonomous.sdk.messages import Count, Id, rejected
 from qa_autonomous.sdk.stage_contracts import (
@@ -25,8 +26,6 @@ from qa_autonomous.sdk.stage_contracts import (
     Work,
 )
 from qa_runtime.errors import RuntimeFailure
-
-_STAGES = get_args(Stage.__value__)
 
 
 @dataclass(frozen=True)
@@ -88,11 +87,6 @@ def restore_selection(step: Step, selected: Step | None) -> Step:
     return step
 
 
-def reread(stage: Stage, check: str | None, ref: str | None) -> str | None:
-    """Only a named, justified execution return withdraws a previous verification."""
-    return check if stage == "execute" and ref else None
-
-
 def _check_reason(reason: str | None) -> None:
     if reason is not None and not reason.strip():
         raise rejected("REASON_REQUIRED")
@@ -124,31 +118,12 @@ def select(proposal: Proposal, step: Step, *, visited: bool, bases: Iterable[str
 
 
 @dataclass(frozen=True)
-class State:
-    revision: str
-    budget: int
-    work: Work
-    position: int
-    active: Stage | None
-    observations: Mapping[str, Observation]
-    verified: Mapping[str, int]
-    rechecks: frozenset[str]
-    latest: Mapping[Stage, StageEvent]
-    resumed: Mapping[Stage, int]
-    facts_only: frozenset[Stage]
+class State(_Projection):
+    """Choose work and issue decisions from the immutable journal projection."""
 
     @cached_property
     def progress(self) -> Progress:
         return _coverage(self)
-
-    @property
-    def statuses(self) -> dict[Stage, str]:
-        return {stage: self._status(stage) for stage in _STAGES}
-
-    def _status(self, stage: Stage) -> str:
-        if event := self.latest.get(stage):
-            return event.status
-        return "active" if self.active == stage else "pending"
 
     def bases(self, stage: Stage, check: str | None) -> tuple[str, ...]:
         boundary = self.latest.get(stage)
@@ -379,7 +354,9 @@ class State:
             facts_only=self.facts_only.union(e.stage for e in events if e.status == "facts_only"),
         )
 
-    def _decide(self, proposals: Iterable[Proposal], *, planning: bool):
+    def _decide(
+        self, proposals: Iterable[Proposal], *, planning: bool
+    ) -> tuple[tuple[Proposal | Refusal, ...], dict[Stage, StageEvent], Step | None]:
         """Evaluate one turn. A justified return replaces earlier competing choices."""
         outcomes = []
         events = {}
@@ -430,11 +407,11 @@ class State:
     def advance(self, proposals: Iterable[Proposal] = (), *, finish: bool = False, classify: bool = False) -> Turn:
         """Check the current response against this state and issue one ordered event sequence."""
         outcomes, choices, priority = self._decide(proposals, planning=False)
-        events = tuple(choices.values())
         if not priority and self.active not in choices and (outcome := self._outcome(finish)):
-            events = (outcome, *events)
-        events = self._ordered(events)
-        state = _fold(events, self.revision, self.budget, self.work, self) if events else self
+            choices = {outcome.stage: outcome, **choices}
+        events = self._ordered(choices.values())
+
+        state = self._after(events)
         step = state.next()
         rejected_selection = any(
             isinstance(r, Refusal) and r.proposal.action in {"select", "revisit"} for r in outcomes
@@ -444,14 +421,14 @@ class State:
             step = priority
         elif rejected_selection and not any(e.status == "active" for e in events) and step.targets:
             step = Step(stage=step.stage, reason="Selection refused")
-        else:
-            review = state._requires_review(step.stage, finish, classify)
-            if review:
-                if self.work.has_plan and not state.progress.explored:
-                    events += (state._event("explore", "needs_decision", "NOT_VERIFIED"),)
-                step = Step(stage="audit", reason="Review the requested conclusion against the journal")
-            elif classify or (self.active == "audit" and step.stage == "audit"):
-                step = Step(stage="report", reason="FINISH_REQUIRED")
+        elif state._requires_review(step.stage, finish, classify):
+            review = True
+            step = Step(stage="audit", reason="Review the requested conclusion against the journal")
+            if self.work.has_plan and not state.progress.explored:
+                events += (state._event("explore", "needs_decision", "NOT_VERIFIED"),)
+        elif classify or (self.active == "audit" and step.stage == "audit"):
+            step = Step(stage="report", reason="FINISH_REQUIRED")
+
         if step.stage != state.active and not any(
             e.stage == step.stage and e.status == "needs_decision" for e in events
         ):
@@ -530,83 +507,17 @@ def project(events: Iterable[Observation | StageEvent], *, revision: str, budget
         _BUDGET.validate_python(budget, strict=True)
     except ValidationError:
         raise rejected("INVALID_STAGE_INPUT", "Supply the confirmed revision and remaining budget.") from None
-    return _fold(events, revision, budget, work)
+    return State._restore(events, revision=revision, budget=budget, work=work)
 
 
-def _fold(events, revision: str, budget: int, work: Work, previous: State | None = None) -> State:
-    """Apply a verified journal or a local decision suffix, sharing the original observations."""
-    latest = dict(previous.latest) if previous else {}
-    resumed = dict(previous.resumed) if previous else {}
-    facts_only = set(previous.facts_only) if previous else set()
-    active = previous.active if previous else work.active
-    position = previous.position if previous else 0
-    turn = work.turn if previous else 0
-    observations = previous.observations if previous else {}
-    verified = dict(previous.verified) if previous else {}
-    rechecks = set(previous.rechecks) if previous else set()
-    seen = set()
-    for event in events:
-        if (
-            not isinstance(event, (Observation, StageEvent))
-            or event.order <= position
-            or not turn <= event.turn <= work.turn
-            or not event.revision
-        ):
-            raise rejected("INVALID_STAGE_HISTORY", "Supply a complete ordered journal through the current turn.")
-        if previous and (
-            event.order != position + 1 or event.revision != revision or not isinstance(event, StageEvent)
-        ):
-            raise rejected("STALE_DECISION")
-        position, turn = event.order, event.turn
-        if isinstance(event, Observation):
-            if event.ref in seen:
-                raise rejected("DUPLICATE_EVIDENCE")
-            seen.add(event.ref)
-            if event.revision == revision:
-                observations[event.ref] = event
-                if event.eligible and event.role == "verification":
-                    for key in event.verifies or (event.check,):
-                        if key not in work.blocked:
-                            verified[key] = event.order
-                            rechecks.discard(key)
-        elif event.revision == revision:
-            if event.status == "facts_only":
-                facts_only.add(event.stage)
-                continue
-            event.verify_reference(observations, latest.get(event.stage))
-            latest[event.stage] = event
-            # A requested reread withdraws credit only on this check. A clarification does not.
-            if event.status == "reopened" and (check := reread(event.stage, event.check, event.ref)):
-                verified.pop(check, None)
-                rechecks.add(check)
-            if event.status in {"resumed", "reopened"}:
-                resumed[event.stage] = event.order
-            if event.status in {"active", "reopened", "resumed"}:
-                active = event.stage
-            elif active == event.stage:
-                active = None
-    return State(
-        revision,
-        budget,
-        work,
-        position,
-        active,
-        previous.observations if previous else MappingProxyType(observations),
-        MappingProxyType(verified),
-        frozenset(rechecks),
-        MappingProxyType(latest),
-        MappingProxyType(resumed),
-        frozenset(facts_only),
-    )
-
-
-def _coverage(state: State) -> Progress:
+def _coverage(state: _Projection) -> Progress:
     work, verified = state.work, state.verified
     questions = [o for o in state.observations.values() if o.eligible and o.kind == "question"]
     if work.unread_changes or not work.sources_ready:
         return Progress(sources=work.unread_changes, questions=bool(questions))
-    missing = tuple(check for check in work.required if check not in verified)
-    uncovered = tuple(k for k in work.design_gaps if k not in work.blocked)
+    blocked = set(work.blocked)
+    actionable = tuple(k for k in work.required if k not in verified and k not in blocked)
+    uncovered = tuple(k for k in work.design_gaps if k not in blocked)
     unbound = work.has_plan and not work.inapplicable and not (work.design_ready or work.design_gaps or work.blocked)
     design = uncovered if (unbound or uncovered) and "design" not in state.resumed else None
     exploration = state.latest.get("explore")
@@ -621,7 +532,6 @@ def _coverage(state: State) -> Progress:
         for o in questions
         if not work.has_plan or o.stage == "explore" or (exploration and exploration.ref == o.ref)
     )
-    actionable = tuple(check for check in missing if check not in work.blocked)
     pending = tuple(dict.fromkeys((*actionable, *work.pending_actions, *follow_up)))
     first_design = not work.design_ready and uncovered and "design" not in state.latest and not verified
     return Progress(

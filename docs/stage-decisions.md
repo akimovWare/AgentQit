@@ -68,7 +68,8 @@ assert not turn.review_required
 
 | Start here | Responsibility |
 | --- | --- |
-| [`project` and `State`](../src/qa_autonomous/sdk/stages.py) | Project the verified journal once. Use `plan` for materials and `advance` for a response. |
+| [Journal projection](../src/qa_autonomous/sdk/_stage_projection.py) | Validate the stream once and restore immutable facts, including per-check credit and pending rereads. |
+| [`project` and `State`](../src/qa_autonomous/sdk/stages.py) | Use the restored facts to plan, evaluate proposals and select the next step. |
 | [Stage contracts](../src/qa_autonomous/sdk/stage_contracts.py) | Immutable inputs and outputs, imported through `qa_autonomous.sdk.stages`. |
 | [Basis selection](../src/qa_autonomous/sdk/basis.py) | Freshness, exact scope and duplicate references. |
 | [Audit](../src/qa_autonomous/feature/audit.py) and [Workflow](../src/qa_autonomous/feature/workflow.py) | Bind feature evidence and host review to the shared selection rules. |
@@ -91,6 +92,25 @@ question in the same scope back to execution. Keep its original position.
 Unavailable material with no pending read yields `needs_decision`.
 A design gap can coexist with a verified observation. Preserve the
 observation while revisiting that gap after exploration.
+
+## Which transitions to test in a host
+
+The [SDK tests](../tests/autonomous/test_stages.py) exercise the public
+`qa_autonomous.sdk.stages` import. Use the last column with `pytest -k`
+to find representative cases. Keep host tests focused on the handoff.
+
+| SDK guarantee | Host responsibility | Test filter |
+| --- | --- | --- |
+| All revisions advance the cursor and reserve references. Only current eligible readings earn credit. | Supply a complete, authenticated stream and check observation times. | `other_revisions or unconfirmed_observations` |
+| Planning preserves proposal order and refusals. A return supersedes competing choices and keeps summary preferences. | Append the surviving events once at the expected position. | `planning_return or return_takes_priority` |
+| Selection survives replay. A rejected selection grants no target. | Authorize and dispatch only the selected check. | `selected_check or refused_return` |
+| A reread withdraws credit only for that check. A pending reread cannot be requested twice. | Bind a new receipt to the correct request and check freshness. | `requested_reread or pending_reread` |
+| Open questions, blocked checks and missing sources constrain progress. | Restore the current obligations and evidence visibility. | `exploratory_question or unavailable_checks or planner_visibility` |
+| A final response can record a limitation. Omitting a summary leaves audit mandatory. | Perform independent review and persist its result. | `last_classification or audit_summary or reviewed_limitation` |
+
+The [synthetic execution tests](../tests/autonomous/test_partial_sources.py)
+also count reads across reloads. A host still needs to test its own
+storage, retries and transport effects.
 
 ## Verified inputs
 
