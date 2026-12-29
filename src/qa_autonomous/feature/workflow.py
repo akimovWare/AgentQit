@@ -265,16 +265,20 @@ class Workflow(Message):
             return self, step
         positions = self._boundaries()
         stage, check = proposal.stage, proposal.check
+        target = reread(stage, check, proposal.ref)
+        row = next((r for r in self.audit.report(now).checks if r.target.check == target), None) if target else None
         choice = select(
             proposal,
             step,
+            pending=bool(
+                row and row.verdict == "INCONCLUSIVE" and any(target in c.affected for c in self.audit.challenges)
+            ),
             visited=stage in positions,
             bases=self.bases(check, now, stage=stage) if proposal.ref else (),
         )
         audit = self.audit.reopen_exploration(check, now) if proposal.ref else self.audit
-        if target := reread(stage, check, proposal.ref):
-            row = next(r for r in audit.report(now).checks if r.target.check == target)
-            if row.verdict == "PASS" and row.evidence:
+        if target:
+            if row and row.verdict == "PASS" and row.evidence:
                 audit = audit.challenge(target, row.evidence.refs[0], choice.reason, now)
             elif target not in step.targets or step.stage != "execute":
                 raise rejected("STEP_NOT_AVAILABLE")

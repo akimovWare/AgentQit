@@ -14,7 +14,7 @@ from qa_autonomous.feature.audit_inputs import collect, from_feature
 from qa_autonomous.feature.design import TableDesigner, observable_cases
 from qa_autonomous.feature.fixtures import State, Transition
 from qa_autonomous.feature.runner import Executor
-from qa_autonomous.feature.workflow import Proposal, Review, Workflow
+from qa_autonomous.feature.workflow import Basis, Proposal, Review, Workflow
 from qa_autonomous.sdk.design import Feature, Gap, Scenario, Value
 from qa_autonomous.sdk.messages import digest, utc_now
 from qa_autonomous.sdk.stages import Observation, StageEvent, Work, project
@@ -755,3 +755,47 @@ async def test_selected_execution_expires_when_its_own_receipt_arrives(local, re
     done = await observe(agent, host, task, observed, second.next.targets)
     assert [row.check for row in done.facts] == [a, b]
     assert len(host.store.records()) == 2
+
+
+@pytest.mark.anyio
+async def test_delayed_receipt_only_satisfies_the_accepted_reread(local):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot(available=True))
+    task = await agent.inspect("tickets")
+    audit = plan(task, PINS | {"b": "r4"})
+    start, first, observed, second, end = [f"2026-03-16T00:00:{s}Z" for s in (10, 15, 16, 17, 25)]
+    a, b = audit.next(start).targets
+
+    async def read(flow, step):
+        host.audit = flow.audit
+        return (await agent.execute(flow.audit.run, task, observe=step.targets, pins=dict(flow.audit.pins))).result
+
+    def apply(flow, result, at, now):
+        def verify(scope, reading):
+            assert host.verify(scope, reading)
+            return at, end
+
+        recorded = collect(flow.audit, task, result, oracle=host.oracle, verify=verify, now=now)
+        return flow.update(recorded, now)
+
+    flow = Workflow(audit=audit, budget=10)
+    for check in (a, b):
+        flow, step = flow.propose(Proposal(stage="execute", check=check), start)
+        flow = apply(flow, await read(flow, step), start, start)
+    basis = Basis(kind="fact", ref="one", check=a, revision=audit.revision, order=3, eligible=True)
+    requested, step = flow.context(basis).propose(Proposal(stage="execute", check=a, ref="one"), first)
+    late = await read(requested, step)
+    waiting = requested.context(basis.model_copy(update={"order": 4, "ref": "two"}))
+    restored = Workflow.model_validate_json(waiting.model_dump_json())
+    repeat = Proposal(stage="execute", check=a, ref="two")
+    with pytest.raises(RuntimeFailure) as error:
+        restored.propose(repeat, second)
+    assert error.value.code == "RECHECK_PENDING" and len(host.store.records()) == 3
+    assert restored.bases(a, second, stage="execute") == ("two",)
+    answered = apply(restored, late, observed, second)
+    renewed, _ = answered.propose(repeat, second)
+    resumed = Workflow.model_validate_json(renewed.model_dump_json())
+    assert resumed.next(second).targets == (a,)
+    assert apply(resumed, late, observed, second).report(second).verdict == "INCONCLUSIVE"
+    with pytest.raises(RuntimeFailure):
+        resumed.audit.skip_exploration("No further reader.", second)

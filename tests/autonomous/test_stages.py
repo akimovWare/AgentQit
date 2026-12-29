@@ -779,3 +779,25 @@ def test_planning_cannot_select_or_reopen_execution():
     revisit = Proposal(stage="execute", check="A", ref="f", action="revisit")
     assert not state.plan((revisit,)).accepted
     assert state.advance((revisit,)).priority.targets == ("A",)
+
+
+def test_pending_reread_refusal_preserves_the_basis_and_other_checks():
+    execution = DESIGN.model_copy(update={"stage": "execute"})
+    fresh = READ.model_copy(update={"verifies": ("A", "B")})
+    journal = execution, fresh
+    state = view(*journal, active=None, required=("A", "B"))
+    first = state.advance((Proposal(stage="execute", check="A", ref="f"),))
+    detail = READ.model_copy(update={"role": "context", "ref": "detail", "order": 4, "turn": 3})
+    journal += (*first.events, detail)
+    state = view(*journal, active=None, required=("A", "B"))
+    refused = state.advance((Proposal(stage="execute", check="A", ref="detail"),))
+    assert refused.rejected[0].reason == "RECHECK_PENDING"
+    assert not refused.accepted and not refused.events and not refused.next.targets
+    assert state.bases("execute", "A") == ("detail",)
+    second = detail.model_copy(update={"ref": "second", "order": 5, "check": "B"})
+    state = view(*journal, second, active=None, required=("A", "B"))
+    both = state.advance((Proposal(stage="execute", check="B", ref="second"),))
+    assert both.next.targets == ("B",)
+    updated = READ.model_copy(update={"ref": "new", "order": 7, "turn": 4, "check": "B"})
+    state = view(*journal, second, *both.events, updated, turn=4, active=None, required=("A", "B"))
+    assert state.next().targets == ("A",)

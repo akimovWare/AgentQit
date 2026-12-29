@@ -82,7 +82,11 @@ A return needs a receipt after the accepted decision. A refusal grants no read.
 after a restart. In the stage API, the host checks observation time and
 sets eligibility before projection. A late journal append cannot turn an
 earlier observation into a fresh one. The SDK enforces event order and
-withdraws the old check's credit on replay. A new exploratory finding can bring an open
+withdraws the old check's credit on replay. A second requested read of
+the same check while its verification is outstanding raises
+`RECHECK_PENDING` in Workflow and returns a refusal in the stage SDK.
+A refusal grants no read and preserves the new basis. A separate check
+can still be read without closing the first obligation. A new exploratory finding can bring an open
 question in the same scope back to execution. Keep its original position.
 Unavailable material with no pending read yields `needs_decision`.
 A design gap can coexist with a verified observation. Preserve the

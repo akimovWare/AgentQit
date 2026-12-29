@@ -98,7 +98,7 @@ def _check_reason(reason: str | None) -> None:
         raise rejected("REASON_REQUIRED")
 
 
-def select(proposal: Proposal, step: Step, *, visited: bool, bases: Iterable[str]) -> Step:
+def select(proposal: Proposal, step: Step, *, visited: bool, bases: Iterable[str], pending: bool = False) -> Step:
     """Check a planner's target or justified return against the host's available step."""
     stage, check, ref = proposal.stage, proposal.check, proposal.ref
     _check_reason(proposal.reason)
@@ -110,6 +110,8 @@ def select(proposal: Proposal, step: Step, *, visited: bool, bases: Iterable[str
         raise rejected("EXECUTION_TARGET_REQUIRED")
     if ref is not None and ref not in bases:
         raise rejected("FRESH_BASIS_REQUIRED")
+    if pending and reread(stage, check, ref):
+        raise rejected("RECHECK_PENDING", "Wait for a new observation on this check before requesting another read.")
     if not ref and (proposal.action == "revisit" or (stage == "explore" and visited)):
         raise rejected("FRESH_BASIS_REQUIRED")
     if ref:
@@ -130,6 +132,7 @@ class State:
     active: Stage | None
     observations: Mapping[str, Observation]
     verified: Mapping[str, int]
+    rechecks: frozenset[str]
     latest: Mapping[Stage, StageEvent]
     resumed: Mapping[Stage, int]
     facts_only: frozenset[Stage]
@@ -355,7 +358,7 @@ class State:
         bases = self.bases(stage, proposal.check) if proposal.ref else ()
         last = self.latest.get(stage)
         visited = status == "reopened" or bool(last and last.status == "active" and last.check)
-        choice = select(proposal, self.next(), visited=visited, bases=bases)
+        choice = select(proposal, self.next(), visited=visited, bases=bases, pending=proposal.check in self.rechecks)
         reason = choice.reason
         if proposal.ref and self.observations[proposal.ref].kind == "question":
             reason = f"New question {proposal.ref}. {reason}"[:500]
@@ -540,6 +543,7 @@ def _fold(events, revision: str, budget: int, work: Work, previous: State | None
     turn = work.turn if previous else 0
     observations = previous.observations if previous else {}
     verified = dict(previous.verified) if previous else {}
+    rechecks = set(previous.rechecks) if previous else set()
     seen = set()
     for event in events:
         if (
@@ -561,9 +565,10 @@ def _fold(events, revision: str, budget: int, work: Work, previous: State | None
             if event.revision == revision:
                 observations[event.ref] = event
                 if event.eligible and event.role == "verification":
-                    verified.update(
-                        (key, event.order) for key in event.verifies or (event.check,) if key not in work.blocked
-                    )
+                    for key in event.verifies or (event.check,):
+                        if key not in work.blocked:
+                            verified[key] = event.order
+                            rechecks.discard(key)
         elif event.revision == revision:
             if event.status == "facts_only":
                 facts_only.add(event.stage)
@@ -573,6 +578,7 @@ def _fold(events, revision: str, budget: int, work: Work, previous: State | None
             # A requested reread withdraws credit only on this check. A clarification does not.
             if event.status == "reopened" and (check := reread(event.stage, event.check, event.ref)):
                 verified.pop(check, None)
+                rechecks.add(check)
             if event.status in {"resumed", "reopened"}:
                 resumed[event.stage] = event.order
             if event.status in {"active", "reopened", "resumed"}:
@@ -587,6 +593,7 @@ def _fold(events, revision: str, budget: int, work: Work, previous: State | None
         active,
         previous.observations if previous else MappingProxyType(observations),
         MappingProxyType(verified),
+        frozenset(rechecks),
         MappingProxyType(latest),
         MappingProxyType(resumed),
         frozenset(facts_only),

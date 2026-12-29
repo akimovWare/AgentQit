@@ -586,3 +586,23 @@ def test_requested_read_after_restart_requires_observation_strictly_after_the_re
         assert current.next(decision_time).targets == ("A",)
         with pytest.raises(RuntimeFailure):
             current.audit.skip_exploration("No further reader.", decision_time)
+
+
+def test_recheck_pending_refuses_a_second_request_and_preserves_independent_obligations():
+    flow, _ = Workflow(audit=PLAN, budget=10).propose(Proposal(stage="execute", check="A"), NOW)
+    flow = flow.update(READY, NOW).context(F)
+    first, _ = flow.propose(Proposal(stage="execute", check="A", ref="F"), LATER)
+    waiting = resume(first.context(F.model_copy(update={"order": 4, "ref": "later"})))
+    at = "2026-03-16T00:00:17Z"
+    assert denied(waiting, Proposal(stage="execute", check="A", ref="later"), at) == "RECHECK_PENDING"
+    assert waiting.bases("A", at, stage="execute") == ("later",)
+    assert len(waiting.audit.challenges) == 1
+    other = waiting.context(F.model_copy(update={"check": "B", "order": 5, "ref": "other"}))
+    both, _ = other.propose(Proposal(stage="execute", check="B", ref="other"), at)
+    after = "2026-03-16T00:00:18Z"
+    b = resume(both).audit.record(fact("B", "again-b", observed_at=after))
+    pending = resume(both.update(b, after))
+    assert pending.next(after).targets == ("A",)
+    assert pending.report(after).verdict == "INCONCLUSIVE"
+    with pytest.raises(RuntimeFailure):
+        pending.audit.skip_exploration("No other reader", after)
