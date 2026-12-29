@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from pydantic import TypeAdapter
@@ -67,26 +67,41 @@ class Executor:
     transitions: tuple[Transition, ...] = ()
     max_steps: int | None = None
 
-    async def run(self, run: str, feature: Feature, design: Design) -> Result:
+    async def run(
+        self, run: str, feature: Feature, design: Design, *, observe: tuple[str, ...] | None = None
+    ) -> Result:
         _ID.validate_python(run, strict=True)
         _ID.validate_python(self.actor, strict=True)
         if design.feature_ref != feature.ref or design.gaps or review(feature, design.analysis, design.proposal):
             raise rejected("INCOMPLETE_DESIGN")
-        if self.inventory.gaps or (
+        cases = design.proposal.cases
+        executor = self
+        if observe is not None:
+            omitted = {cap for c in cases if c.name not in observe for cap in c.capabilities}
+            cases = tuple(c for c in cases if c.name in observe)
+            selected = {cap for c in cases for cap in c.capabilities}
+            if (
+                not cases
+                or len(cases) != len(observe)
+                or any(gap.ref not in omitted - selected for gap in self.inventory.gaps)
+            ):
+                raise rejected("INVALID_OBSERVATION_SCOPE")
+            executor = replace(self, transitions=())
+        if (self.inventory.gaps and observe is None) or (
             self.max_steps is not None and (type(self.max_steps) is not int or self.max_steps < 0)
         ):
             raise rejected("INCOMPLETE_INVENTORY")
-        for transition in self.transitions:
+        for transition in executor.transitions:
             self.inventory.resolve(transition.capability)
         objectives = {obj.name: obj for obj in feature.objectives}
-        for case in design.proposal.cases:
+        for case in cases:
             if not case.vector or case.capabilities != (objectives[case.vector.objective].capability,):
                 raise rejected("UNBOUND_CASE_STEP")
             self.inventory.resolve(case.capabilities[0])
         build = _ID.validate_python(await self.host.ready(feature), strict=True)
         results: list[Outcome] = []
-        for case in design.proposal.cases:
-            outcome = await self._case(run, feature, design, case, build)
+        for case in cases:
+            outcome = await executor._case(run, feature, design, case, build)
             results.append(outcome)
             if outcome.reason in ("WRITE_UNRESOLVED", "BUILD_CHANGED", "ACCESS_DENIED"):
                 break

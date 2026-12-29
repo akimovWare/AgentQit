@@ -48,6 +48,9 @@ def oracle(objective, vector):
 
 ## From design to observations
 
+For a runnable offline example with exploration, targeted follow-up and a
+replayable report, see [Choosing the next QA step](feature-audit.md).
+
 The Python entry point for the complete loop is
 `qa_autonomous.feature.agent.FeatureAgent`. Supply four dependencies.
 

@@ -58,8 +58,9 @@ class FeatureAgent:
         proposal = await design(feature, self.designer, timeout=self.timeout)
         return Prepared(feature, proposal, await self.inventory(proposal))
 
-    async def execute(self, run: str, task: Prepared) -> Assessment:
-        if task.gaps:
+    async def execute(self, run: str, task: Prepared, *, observe: tuple[str, ...] | None = None) -> Assessment:
+        """A selected follow-up is observation only, even when the executor has write transitions."""
+        if task.design.gaps or (task.inventory.gaps and observe is None):
             return Assessment(design=task.design, gaps=task.gaps, result=None)
         if task.design.feature_ref != task.feature.ref or review(
             task.feature, task.design.analysis, task.design.proposal
@@ -69,13 +70,16 @@ class FeatureAgent:
         if fresh.ref != task.feature.ref:
             raise rejected("SOURCE_MOVED")
         current = Prepared(fresh, task.design, await self.inventory(task.design))
-        if current.gaps or current.stamp != task.stamp:
+        if current.gaps != task.gaps or current.stamp != task.stamp:
             raise rejected("INVENTORY_MOVED")
         async with self.execution(current) as executor:
             if executor.inventory != current.inventory:
                 raise rejected("INVENTORY_MOVED")
-            result = await executor.run(run, fresh, current.design)
-        return Assessment(design=task.design, gaps=(), result=result)
+            if observe is None:
+                result = await executor.run(run, fresh, current.design)
+            else:
+                result = await executor.run(run, fresh, current.design, observe=observe)
+        return Assessment(design=task.design, gaps=current.gaps, result=result)
 
     async def run(self, key: str, run: str) -> Assessment:
         return await self.execute(run, await self.inspect(key))
