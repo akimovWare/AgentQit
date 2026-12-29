@@ -120,6 +120,8 @@ report = flow.report(clock())
 An `Objection(check="A", ref="a1", reason="Cached read")` as the decision
 calls `Audit.challenge`. Use a later observation with a new reference,
 follow the graph and review again. Independent checks keep their evidence.
+A direct objection to an optional check also requires a fresh observation
+before independent sign-off. Its target stays optional in the original audit.
 Timeout, unavailable or stale answers leave `REVIEW_INCOMPLETE` and
 `INCONCLUSIVE`. A confirmed mandatory failure retains `FAIL`. Approval
 cannot change coverage or authorize execution.

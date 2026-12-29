@@ -374,3 +374,37 @@ def test_reverting_an_observation_is_new_information_after_a_change():
     first = FLOW.update(SKIPPED.record(fact("A", "changed", actual="locked")), NOW)
     restored = first.update(first.audit.record(fact("A", "restored", observed_at=LATER)), LATER)
     assert restored.bases("A", LATER) == ("restored",)
+
+
+@pytest.mark.anyio
+async def test_optional_objection_cannot_be_approved_without_another_observation():
+    optional = PLAN.targets[0].model_copy(update={"mandatory": False})
+    plan = PLAN.model_copy(update={"targets": (optional, PLAN.targets[1])})
+    a = fact("A", "a", scope=plan.scope("A"))
+    ready = plan.record(a).record(fact("B", "b")).skip_exploration("One reader.", NOW)
+    flow = Workflow(audit=ready, budget=4, independent=True)
+
+    async def challenge(screen):
+        return Review(snapshot=digest(screen), decision=Objection(check="A", ref="a", reason="Cached response"))
+
+    opened = resume(await flow.review(challenge, clock=lambda: NOW))
+    assert opened.next(NOW).targets == ("A",)
+    assert opened.report(NOW).checks[1] == ready.report(NOW).checks[1]
+    pending = await opened.review(approve, clock=lambda: NOW)
+    assert pending.report(NOW).stop == "REVIEW_INCOMPLETE" and pending.report(NOW).verdict == "INCONCLUSIVE"
+    reading = a.model_copy(update={"refs": ("fresh",), "observed_at": LATER})
+    observed = pending.update(pending.audit.explore(Q, reading, LATER), LATER)
+    assert observed.report(LATER).stop == "REVIEW_INCOMPLETE"
+    done = await observed.review(approve, clock=lambda: LATER)
+    assert done.report(LATER).verdict == "PASS"
+
+
+def test_repeated_match_does_not_restore_skip_over_expired_sibling():
+    ready = PLAN.record(fact("A", "first")).record(fact("B", "short", valid_until=LATER))
+    skipped = ready.skip_exploration("Only one reader.", NOW)
+    flow = Workflow(audit=skipped, budget=3)
+    updated = flow.update(skipped.record(fact("A", "repeat", observed_at=LATER)), LATER)
+    assert len(updated.report(LATER).history) == 3
+    assert (
+        updated.report(LATER).verdict == "INCONCLUSIVE" and updated.report(LATER).checks[1].reason == "STALE_EVIDENCE"
+    )

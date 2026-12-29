@@ -221,7 +221,12 @@ class Workflow(Message):
         if audit == old:
             return self
         repeat = _repeat(old, audit, now)
-        if repeat and old.exploration and old.exploration.startswith("Skipped: "):
+        if (
+            repeat
+            and old.exploration
+            and old.exploration.startswith("Skipped: ")
+            and audit.review(now).stage == "explore"
+        ):
             audit = audit.skip_exploration(old.exploration.removeprefix("Skipped: "), now)
         questions = list(audit.questions)
         rows = audit.report(now).checks
@@ -289,9 +294,9 @@ class Workflow(Message):
             return Step(stage="report", reason="BUDGET_EXHAUSTED")
         step = self.audit.next(now)
         if step.stage == "audit":
-            result = self.audit.review(now)
-            if result.stage != "report" or self.report(now).stop != "REVIEW_INCOMPLETE":
-                return result
+            screen = self.report(now)
+            if screen.next.stage != "report" or screen.stop != "REVIEW_INCOMPLETE":
+                return screen.next
         return step
 
     def propose(self, proposal: Proposal, now: Stamp) -> tuple[Self, Step]:
@@ -335,6 +340,18 @@ class Workflow(Message):
             return self.audit.report(now, stop="BUDGET_EXHAUSTED", steps=steps)
         if self.independent:
             pending = self.audit.report(now, stop="REVIEW_INCOMPLETE", steps=steps)
+            # A challenged optional target can be absent from mandatory coverage.
+            # It still needs a later observation before the reviewer can sign off.
+            if pending.next.stage == "report" and pending.challenges:
+                resolved = {
+                    r.target.check: r.evidence.observed_at
+                    for r in pending.checks
+                    if r.evidence and r.verdict != "INCONCLUSIVE"
+                }
+                missing = tuple(dict.fromkeys(c.check for c in pending.challenges if resolved.get(c.check, "") <= c.at))
+                if missing:
+                    step = Step(stage="explore", reason="Recheck challenged evidence", targets=missing)
+                    return pending.model_copy(update={"next": step})
             if self.approved != _snapshot(pending):
                 return pending
         stop = (
