@@ -496,3 +496,84 @@ def test_summary_survives_priority_and_a_duplicate_return_keeps_its_refusal_on_r
     replayed = view(DESIGN, READ.model_copy(update={"eligible": False}), *turn.events, active=None)
     assert replayed.statuses["design"] == "reopened" and replayed.facts_only == {"report"}
     assert not replayed.bases("design", "A")
+
+
+def test_unavailable_source_is_an_explicit_gap_but_a_pending_read_stays_open():
+    unavailable = view(sources_ready=False, active=None)
+    plan = unavailable.plan()
+    assert (plan.events[0].stage, plan.events[0].status) == ("sources", "needs_decision")
+    assert plan.events[0].reason == "MATERIAL_UNAVAILABLE"
+    resumed = view(*plan.events, sources_ready=False, active=None)
+    assert not resumed.plan().events
+    unread = view(sources_ready=False, unread_changes=("edit",), active=None)
+    assert "sources" not in {e.stage for e in unread.plan().events}
+
+
+@pytest.mark.parametrize("classify", [False, True])
+def test_a_response_on_the_coverage_step_does_not_repeat_the_same_request(classify):
+    audit = view(active="audit", has_plan=False, required=())
+    outcome = audit.advance(audit.decide(()), classify=classify)
+    assert outcome.next.stage == "report" and not outcome.next.targets
+    assert not outcome.review_required
+    assert outcome.next.reason != "All mandatory checks have conclusive evidence"
+
+
+def test_an_acknowledged_constraint_cannot_be_fixed_by_changing_the_plan():
+    state = view(active="execute", required=("A",), blocked=("A",), design_gaps=("A",), design_ready=False)
+    assert state.advance(state.decide(())).next.stage == "explore"
+    actionable = view(active="execute", required=("A",), blocked=("A",), design_gaps=("A", "B"))
+    assert actionable.next().targets == ("B",)
+
+
+def test_a_read_can_reopen_an_older_question_without_moving_its_boundary():
+    entered = StageEvent(stage="explore", status="active", revision="v1", turn=3, order=4, reason="Probe")
+    receipt = Observation(
+        kind="fact", ref="r", check="A", stage="explore", revision="v1", turn=3, order=5, eligible=True, role="finding"
+    )
+    earlier = RISK.model_copy(update={"stage": "execute"})
+    started = DESIGN.model_copy(update={"stage": "execute", "status": "active"})
+    history = started, READ, earlier, entered, receipt
+    state = view(*history, pending_actions=("read",))
+    assert state.bases("explore", "A") == ("r",)
+    turn = state.advance(state.decide(()))
+    assert turn.next.stage == "execute"
+    assert turn.events[0].ref == "q"
+    closed = earlier.model_copy(update={"eligible": False})
+    state = view(started, READ, closed, entered, receipt, *turn.events, active=None, turn=4)
+    back = state.advance(state.decide(()))
+    assert back.next.stage == "explore" and back.events[-1].status == "resumed"
+    final = view(started, READ, closed, entered, receipt, *turn.events, *back.events, active=None, turn=5)
+    assert final.advance(final.decide(()), finish=True).events[0].status == "needs_decision"
+
+    unrelated = view(READ, earlier, entered, receipt.model_copy(update={"check": "B"}), pending_actions=("read",))
+    assert unrelated.advance(unrelated.decide(())).next.stage == "explore"
+
+
+@pytest.mark.parametrize("check", ["A", "B"])
+def test_selected_check_is_the_only_execution_target_on_both_sides_of_replay(check):
+    state = view(active=None, required=("A", "B"))
+    choice = Proposal(stage="execute", check=check)
+    decisions = state.propose(choice)
+    turn = state.advance(decisions)
+    assert decisions.accepted == (choice,)
+    assert turn.next.targets == (check,)
+    saved = [StageEvent.model_validate_json(e.model_dump_json()) for e in turn.events]
+    resumed = view(*saved, active=None, required=("A", "B"))
+    assert resumed.next().targets == (check,)
+    assert resumed.advance(resumed.decide(())).next.targets == (check,)
+    assert not state.advance(state.propose(Proposal(stage="execute", check="unknown"))).next.targets
+
+
+def test_known_blockers_do_not_force_design_for_a_separate_unverified_target():
+    state = view(READ, required=("A", "B", "C"), blocked=("B",), active="execute", design_ready=False)
+    assert state.next().stage == "execute" and state.next().targets == ("C",)
+    state = view(READ, required=("A", "B", "C"), blocked=("B", "C"), active="execute", design_ready=False)
+    assert state.next().stage == "explore"
+
+
+def test_an_unverified_claim_after_a_read_only_audit_requires_independent_review():
+    claim = READ.model_copy(update={"role": "finding"})
+    state = view(claim, has_plan=False, required=(), active="audit")
+    for classify in (False, True):
+        turn = state.advance(state.decide(()), finish=False, classify=classify)
+        assert not turn.next.targets and turn.review_required

@@ -17,6 +17,7 @@ from qa_autonomous.feature.runner import Executor
 from qa_autonomous.feature.workflow import Proposal, Review, Workflow
 from qa_autonomous.sdk.design import Feature, Gap, Scenario, Value
 from qa_autonomous.sdk.messages import digest, utc_now
+from qa_autonomous.sdk.stages import StageEvent, Work, project
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.evidence import EvidenceScope, RunStore
 
@@ -671,3 +672,28 @@ async def test_whitespace_is_not_a_restored_contract_even_with_a_matching_pin(lo
     with pytest.raises(RuntimeFailure):
         await agent.execute("trial", task, pins=pins, observe=(task.design.proposal.cases[1].name,))
     assert not host.store.records()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("reload", [False, True])
+async def test_selected_turn_and_workflow_issue_one_identical_synthetic_read(local, index, reload):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot(available=True))
+    task = await agent.inspect("tickets")
+    audit = plan(task, PINS | {"b": "r4"})
+    checks = audit.next(utc_now()).targets
+    assert len(checks) == 2
+    choice = Proposal(stage="execute", check=checks[index])
+    _, expected = Workflow(audit=audit, budget=3).propose(choice, utc_now())
+    work = Work(sources_ready=True, criteria_ready=True, design_ready=True, required=checks)
+    state = project((), revision=audit.revision, budget=3, work=work)
+    turn = state.advance(state.propose(choice))
+    step = turn.next
+    if reload:
+        journal = [StageEvent.model_validate_json(e.model_dump_json()) for e in turn.events]
+        step = project(journal, revision=audit.revision, budget=3, work=work).next()
+    assert step.targets == expected.targets == (checks[index],)
+    updated = await observe(agent, host, task, audit, step.targets)
+    assert len(updated.facts) == len(host.store.records()) == 1
+    assert updated.facts[0].check == checks[index]

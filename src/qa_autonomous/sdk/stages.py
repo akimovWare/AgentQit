@@ -143,6 +143,10 @@ class State:
         current = self.latest.get(self.active)
         if current and current.status == "reopened":
             return current.step()
+        if current and current.status == "active" and current.stage == step.stage and current.check:
+            if current.check not in step.targets:
+                return Step(stage=current.stage, reason="Select a current target")
+            return current.step()
         if step.stage == "audit":
             if self.work.has_plan and not self.progress.explored and (self.work.blocked or self.work.inapplicable):
                 return Step(stage="explore", reason="Record an exploration outcome or its limitation")
@@ -242,13 +246,19 @@ class State:
     def _discovery(self) -> Observation | None:
         boundary = self.latest.get("explore")
         found = None
+        checks = set()
         for observation in reversed(self.observations.values()):
-            if boundary and observation.order <= boundary.order:
-                break
-            if observation.stage == "explore":
-                if observation.kind == "question" and observation.eligible:
-                    return observation
+            recent = not boundary or observation.order > boundary.order
+            if recent and observation.stage == "explore":
                 found = found or observation
+                if observation.kind == "fact":
+                    checks.add(observation.check)
+            if (
+                observation.kind == "question"
+                and observation.eligible
+                and ((recent and observation.stage == "explore") or observation.check in checks)
+            ):
+                return observation
         return found
 
     @property
@@ -368,14 +378,15 @@ class State:
     def _plan_events(self, choices: dict[Stage, StageEvent]) -> dict[Stage, StageEvent]:
         events = {}
         for stage, reason in _PLAN.items():
+            previous = self.statuses[stage]
             if stage in choices:
                 events[stage] = choices[stage]
-            elif (
-                self.statuses[stage] not in {"completed", "skipped"}
-                and self._ready(stage)
-                and (stage != "design" or not self.work.inapplicable)
-            ):
+            elif previous in {"completed", "skipped"} or (stage == "design" and self.work.inapplicable):
+                continue
+            elif self._ready(stage):
                 events[stage] = self._event(stage, "completed", reason)
+            elif stage == "sources" and not self.work.unread_changes and previous != "needs_decision":
+                events[stage] = self._event(stage, "needs_decision", "MATERIAL_UNAVAILABLE")
         return events | choices
 
     def advance(self, decisions: Decisions, finish: bool = False, classify: bool = False) -> Turn:
@@ -391,19 +402,27 @@ class State:
         if decisions.priority and not classify:
             return Turn(events=events, next=decisions.priority, review_required=False)
         step = state.next()
+        rejected_selection = any(r.proposal.action == "select" for r in decisions.rejected)
+        if rejected_selection and not any(e.status == "active" for e in events) and step.targets:
+            step = Step(stage=step.stage, reason="Selection refused")
         ready = finish and not (self.work.pending_actions or self.work.unread_changes or state.progress.questions)
+        unverified = (
+            not self.work.has_plan
+            and (classify or self.active == "audit")
+            and any(o.role == "finding" and o.eligible for o in self.observations.values())
+        )
         limited = any(e.status == "needs_decision" for e in events)
-        if (
+        if unverified or (
             ready
             and step.stage != "explore"
             and (limited or (not state.progress.pending and step.stage in {"audit", "report"}))
         ):
             step = Step(stage="audit", reason="Review the requested conclusion against the journal")
-        elif classify:
-            step = Step(stage="report", reason="CLASSIFICATION_ONLY")
+        elif classify or (self.active == "audit" and step.stage == "audit"):
+            step = Step(stage="report", reason="FINISH_REQUIRED")
         if step.stage != state.active:
             events += (state._start(step),)
-        return Turn(events=events, next=step, review_required=ready and step.stage == "audit")
+        return Turn(events=events, next=step, review_required=unverified or (ready and step.stage == "audit"))
 
     def _outcome(self, finish: bool) -> StageEvent | None:
         stage = self.active
@@ -428,7 +447,10 @@ class State:
         if stage == "explore":
             if not (discovery := self._discovery):
                 return self.finish("NOT_VERIFIED", status="needs_decision") if finish else None
-            reason = "New question" if discovery.kind == "question" else "Exploratory observation"
+            reason = "Exploratory observation"
+            if discovery.kind == "question":
+                entry = self.latest.get("explore")
+                reason = "Reopened question" if entry and discovery.order < entry.order else "New question"
             return self.finish(reason, ref=discovery.ref if discovery.eligible else None)
         return None
 
@@ -522,8 +544,9 @@ def _coverage(
     for check in work.blocked:
         verified.pop(check, None)
     missing = tuple(check for check in work.required if check not in verified)
-    unbound = work.has_plan and not work.inapplicable and not (work.design_ready and work.required)
-    design = work.design_gaps if (unbound or work.design_gaps) and "design" not in resumed else None
+    uncovered = tuple(k for k in work.design_gaps if k not in work.blocked)
+    unbound = work.has_plan and not work.inapplicable and not (work.design_ready or work.design_gaps or work.blocked)
+    design = uncovered if (unbound or uncovered) and "design" not in resumed else None
     exploration = latest.get("explore")
     explored = bool(
         exploration
@@ -531,14 +554,14 @@ def _coverage(
         and exploration.order >= max(verified.values(), default=0)
         and exploration.order > resumed.get("execute", 0)
     )
-    follow_up = tuple(o.ref for o in questions if o.stage == "explore")
+    follow_up = tuple(o.ref for o in questions if o.stage == "explore" or (exploration and exploration.ref == o.ref))
     actionable = tuple(check for check in missing if check not in work.blocked)
     pending = tuple(dict.fromkeys((*actionable, *work.pending_actions, *follow_up)))
     return Progress(
         criteria=None if work.criteria_ready or work.inapplicable else (),
         design=design,
         questions=bool(questions),
-        pending=pending if work.design_ready or not work.has_plan else (),
+        pending=() if unbound else pending,
         observed=bool(verified) and design is None,
         gaps=actionable,
         passed=tuple(k for k in work.required if k in verified) if work.has_plan else (),
