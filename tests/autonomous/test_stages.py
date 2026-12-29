@@ -698,7 +698,8 @@ def test_a_stage_wide_basis_cannot_authorize_an_unnamed_execution_return():
     state = view(execution, general, required=("A", "B"))
     for action in ("revisit", "select"):
         denied = state.advance((Proposal(stage="execute", check=None, ref="f", action=action),))
-        assert not denied.events and not denied.accepted
+        assert not denied.accepted and not denied.next.targets
+        assert all(e.status == "resumed" and not e.ref and not e.check for e in denied.events)
         assert denied.rejected[0].reason == "EXECUTION_TARGET_REQUIRED"
     with pytest.raises(ValidationError):
         StageEvent(stage="execute", status="reopened", revision="v1", order=3, turn=3, reason="Repeat", ref="f")
@@ -735,3 +736,18 @@ def test_last_verified_change_closes_material_once_before_execution(pending):
     assert not any(e.stage == "sources" for e in resumed.advance().events)
     missing = view(entered, change, active="sources", sources_ready=False)
     assert [(e.stage, e.status) for e in missing.advance().events] == [("sources", "needs_decision")]
+
+
+@pytest.mark.parametrize("check,code", [("A", "FRESH_BASIS_REQUIRED"), (None, "EXECUTION_TARGET_REQUIRED")])
+def test_refused_return_still_records_the_host_transition_without_read_grants(check, code):
+    state = view(READ, active="execute")
+    request = Proposal(stage="execute", check=check, action="revisit", ref="unknown")
+    turn = state.advance((request,), finish=True)
+    assert turn.rejected == (Refusal(proposal=request, reason=code),) and not turn.accepted
+    assert turn.next.stage == "explore" and not turn.next.targets and not turn.review_required
+    assert [(e.stage, e.status) for e in turn.events] == [("execute", "completed"), ("explore", "active")]
+    assert not turn.events[-1].check and not turn.events[-1].ref
+    reloaded = [StageEvent.model_validate_json(e.model_dump_json()) for e in turn.events]
+    resumed = view(READ, *reloaded, active=None, turn=4)
+    assert resumed.active == resumed.next().stage == "explore"
+    assert resumed.start() is None

@@ -265,16 +265,14 @@ class Audit(Message):
         while linked := {t.check for t in self.targets if affected.intersection(t.prerequisites)} - affected:
             affected.update(linked)
         event = Challenge(check=check, ref=ref, reason=reason, at=now, affected=tuple(sorted(affected)))
-        return self.withdraw_passes(affected).model_copy(update={"challenges": (*self.challenges, event)})
-
-    def withdraw_passes(self, affected: set[str]) -> Self:
-        """Keep the original receipts and failures, but require a new pass on these checks."""
         # Retire earlier matches too. Removing only the latest could expose an older pass.
         retired = tuple(
             f.refs[0] for f in self.facts if (f.check in affected and f.verdict == "PASS") or f.refs[0] in self.retired
         )
         exploration = None if any(self._explored(key) for key in set(retired) - set(self.retired)) else self.exploration
-        return self.model_copy(update={"retired": retired, "exploration": exploration})
+        return self.model_copy(
+            update={"retired": retired, "challenges": (*self.challenges, event), "exploration": exploration}
+        )
 
     def _explored(self, ref: str) -> bool:
         """Match only the trailing journal reference appended by explore()."""

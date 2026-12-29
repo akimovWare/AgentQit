@@ -564,3 +564,25 @@ def test_automatic_entry_and_exploration_selection_have_different_replay_semanti
     fresh = project((*history, selected, Observation(**new.model_dump(), turn=1)), revision="v1", budget=4, work=work)
     assert fresh.advance((proposal("later"),)).accepted
     assert resume(flow).context(new).propose(proposal("later"), NOW)[1].targets == ("A",)
+
+
+@pytest.mark.parametrize("second,accepted", [(12, False), (15, False), (16, True)])
+def test_requested_read_after_restart_requires_observation_strictly_after_the_request(second, accepted):
+    flow, _ = Workflow(audit=PLAN, budget=6).propose(Proposal(stage="execute", check="A"), NOW)
+    flow = flow.update(SKIPPED, NOW).context(F)
+    selected, _ = flow.propose(Proposal(stage="execute", check="A", ref="F", action="revisit"), LATER)
+    restored = resume(selected)
+    stamp = f"2026-03-16T00:00:{second:02d}Z"
+    decision_time = "2026-03-16T00:00:17Z"
+    receipt = fact("A", "other-receipt", observed_at=stamp)
+    recorded = restored.audit.record(receipt)
+    assert (recorded is not restored.audit) is accepted
+    current = resume(restored.update(recorded, decision_time))
+    assert current.report(decision_time).checks[1].verdict == "PASS"
+    if accepted:
+        done = current.audit.skip_exploration("No further reader.", decision_time)
+        assert current.update(done, decision_time).report(decision_time).verdict == "PASS"
+    else:
+        assert current.next(decision_time).targets == ("A",)
+        with pytest.raises(RuntimeFailure):
+            current.audit.skip_exploration("No further reader.", decision_time)

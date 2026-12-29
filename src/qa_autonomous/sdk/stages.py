@@ -447,10 +447,10 @@ class State:
                 step = Step(stage="audit", reason="Review the requested conclusion against the journal")
             elif classify or (self.active == "audit" and step.stage == "audit"):
                 step = Step(stage="report", reason="FINISH_REQUIRED")
-            if step.stage != state.active and not any(
-                e.stage == step.stage and e.status == "needs_decision" for e in events
-            ):
-                events += (state._start(step, self.position + len(events) + 1),)
+        if step.stage != state.active and not any(
+            e.stage == step.stage and e.status == "needs_decision" for e in events
+        ):
+            events += (state._start(step, self.position + len(events) + 1),)
         return Turn(
             outcomes=outcomes,
             events=events,

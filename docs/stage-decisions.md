@@ -74,7 +74,13 @@ assert not turn.review_required
 
 An accepted selection stays scoped to the requested check after a restart.
 Once its verification arrives, the next pending check becomes selectable.
-A return needs a receipt after the accepted decision. A refusal grants no read. A new exploratory finding can bring an open
+A return needs a receipt after the accepted decision. A refusal grants no read.
+`Workflow` challenges the selected pass at the host's decision time.
+`Audit.record` requires a new receipt observed strictly later, including
+after a restart. In the stage API, the host checks observation time and
+sets eligibility before projection. A late journal append cannot turn an
+earlier observation into a fresh one. The SDK enforces event order and
+withdraws the old check's credit on replay. A new exploratory finding can bring an open
 question in the same scope back to execution. Keep its original position.
 Unavailable material with no pending read yields `needs_decision`.
 A design gap can coexist with a verified observation. Preserve the

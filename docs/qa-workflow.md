@@ -57,6 +57,12 @@ through the host, then pass the trusted continuation to
 `Audit.revised`, `Audit.explore`, `Audit.record`, `Audit.challenge` and
 `Audit.skip_exploration`. Keep the original plan and journal.
 A stage-wide return with empty targets grants no read access.
+Execution returns require a named check. A return to a passing check
+uses `Audit.challenge` on its current receipt. Persist the returned
+workflow, including its selection and challenge time. A new receipt
+observed at or before that time cannot discharge the request.
+Independent checks keep their credit. Repeating an accepted exploration
+selection after a restart requires a fresh basis.
 
 Each accepted proposal spends one unit of the host's proposal budget.
 At zero, `next` selects the report and `report` records `BUDGET_EXHAUSTED`.

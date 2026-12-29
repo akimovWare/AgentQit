@@ -273,7 +273,11 @@ class Workflow(Message):
         )
         audit = self.audit.reopen_exploration(check, now) if proposal.ref else self.audit
         if target := reread(stage, check, proposal.ref):
-            audit = audit.withdraw_passes({target})
+            row = next(r for r in audit.report(now).checks if r.target.check == target)
+            if row.verdict == "PASS" and row.evidence:
+                audit = audit.challenge(target, row.evidence.refs[0], choice.reason, now)
+            elif target not in step.targets or step.stage != "execute":
+                raise rejected("STEP_NOT_AVAILABLE")
         positions[stage] = self.position
         updated = self.model_copy(
             update={
