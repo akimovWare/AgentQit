@@ -53,14 +53,17 @@ def from_feature(
             gaps.append(Gap(reason="unbound_target", ref=case.name))
             continue
         binding = task.inventory.resolve(case.capabilities[0])
+        objective = objectives[case.vector.objective]
+        # The same value can be a fixture requirement or an operation input.
+        locations = {factor.name: factor.location for factor in objective.factors}
         targets.append(
             Target(
                 check=case.name,
                 criterion=case.requirement,
                 subject=subjects[case.name],
                 operation=binding.operation,
-                binding=digest([case.vector.key, digest(binding)]),
-                source_pins=objectives[case.vector.objective].source_pins,
+                binding=digest([case.vector.key, digest(binding), locations]),
+                source_pins=objective.source_pins,
             )
         )
     return Audit(

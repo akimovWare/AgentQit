@@ -98,8 +98,12 @@ binding. A successful read alone cannot establish coverage.
    before accepting the new revision.
 
 Evidence for an explicitly scoped check binds the actual pinned content,
-criterion, vector, operation definition, subject, run, task, feature revision
-and build. An unrelated input can return without resetting that evidence.
+criterion, vector, factor locations, operation definition, subject, run,
+task, feature revision and build. Moving a factor between fixture state and
+operation input changes the binding even if the value stays the same.
+Adding a level or an unrelated objective leaves existing vectors intact.
 Changed bindings retire prior facts while keeping journal history.
+Use a new feature revision when the oracle changes outside those inputs.
+Changing the feature revision or build invalidates evidence across the task.
 Use `Workflow.update` for equivalent repeats and independent review.
 Keep the same pinned runtime throughout a run.

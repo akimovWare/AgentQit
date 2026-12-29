@@ -237,6 +237,9 @@ the run with its original version and use a fully verified snapshot before
 returning to older software. See [partial sources](partial-sources.md).
 
 [Workflow](qa-workflow.md) adds an optional Python layer over `Audit`.
-Existing audit snapshots and the direct audit API retain their behavior.
-Save the entire workflow to resume independent review. An audit alone
+Existing audit snapshots remain readable. New feature target bindings
+include each factor's location. Earlier bindings cannot attest to that
+distinction. Rebuilding an earlier plan with this runtime requires fresh
+evidence for the changed bindings. Finish active runs on their pinned
+runtime. Save the entire workflow to resume independent review. An audit alone
 cannot restore that decision.

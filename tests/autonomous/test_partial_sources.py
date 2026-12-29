@@ -527,3 +527,62 @@ async def test_two_fresh_counter_failures_close_a_reproduction_question(local):
     assert report.checks[1].evidence == original.facts[1]
     assert [len(f.refs) for f in report.history] == [1, 2, 2]
     assert {digest(r.payload()) for r in host.store.records()} == {ref for f in report.history for ref in f.refs}
+
+
+@pytest.mark.anyio
+async def test_moving_a_factor_from_fixture_to_input_reopens_only_its_check(local):
+    agent, host = local
+    data = snapshot(available=True)
+    host.feature = Feature.model_validate(data)
+    task = await agent.inspect("tickets")
+    pins = PINS | {"b": "r4"}
+    host.audit = plan(task, pins)
+    a, b = host.audit.next(utc_now()).targets
+    result = (await agent.execute("trial", task, pins=pins)).result
+    now = utc_now()
+    captured = collect(host.audit, task, result, oracle=host.oracle, verify=host.verify, now=now)
+    complete = captured.skip_exploration("All approved counters were checked.", now)
+
+    async def approve(screen):
+        return Review(snapshot=digest(screen), decision="approve")
+
+    flow = await Workflow(audit=complete, budget=4, independent=True).review(approve)
+    assert flow.report(now).verdict == "PASS"
+    data["objectives"][1]["factors"][0]["location"] = "input"
+    host.feature = Feature.model_validate(data)
+    with pytest.raises(RuntimeFailure) as error:
+        await agent.execute("trial", task, observe=(b,), pins=pins)
+    assert error.value.code == "SOURCE_MOVED"
+    fresh = await agent.inspect("tickets")
+    assert fresh.stamp != task.stamp
+    with pytest.raises(RuntimeFailure) as error:
+        await agent.execute("trial", replace(task, feature=fresh.feature, design=fresh.design), observe=(b,), pins=pins)
+    assert error.value.code == "PREPARED_TASK_CHANGED"
+    revised = complete.revised(plan(fresh, pins))
+    assert revised.scope(a) == complete.scope(a) and revised.scope(b) != complete.scope(b)
+    updated = flow.update(revised, now)
+    assert updated.approved is None and updated.report(now).verdict == "INCONCLUSIVE"
+    assert updated.next(now).targets == (b,) and revised.retired == complete.facts[1].refs
+    assert revised.revised(host.audit).next(now).targets == (b,)
+    with pytest.raises(RuntimeFailure):
+        revised.record(complete.facts[1])
+    with pytest.raises(RuntimeFailure):
+        collect(revised, task, result, oracle=host.oracle, verify=host.verify, now=now)
+    forged = result.model_copy(update={"design": fresh.design.ref, "outcomes": result.outcomes[1:]})
+    blocked = collect(revised, fresh, forged, oracle=host.oracle, verify=host.verify, now=now)
+    assert Gap(reason="UNVERIFIED_EVIDENCE", ref=b) in blocked.gaps and blocked.facts == complete.facts
+    assert len(host.store.records()) == 2
+
+
+@pytest.mark.anyio
+async def test_extra_levels_do_not_change_the_scope_of_an_existing_vector(local):
+    agent, host = local
+    data = snapshot(available=True)
+    host.feature = Feature.model_validate(data)
+    pins = PINS | {"b": "r4"}
+    before = plan(await agent.inspect("tickets"), pins)
+    data["objectives"][1]["factors"][0]["levels"] = (1, 2)
+    host.feature = Feature.model_validate(data)
+    after = plan(await agent.inspect("tickets"), pins)
+    assert len(after.targets) == 3
+    assert all(before.scope(t.check) == after.scope(t.check) for t in before.targets)
