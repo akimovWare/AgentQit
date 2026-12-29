@@ -102,7 +102,8 @@ to find representative cases. Keep host tests focused on the handoff.
 | SDK guarantee | Host responsibility | Test filter |
 | --- | --- | --- |
 | All revisions advance the cursor and reserve references. Only current eligible readings earn credit. | Supply a complete, authenticated stream and check observation times. | `other_revisions or unconfirmed_observations` |
-| Planning preserves proposal order and refusals. A return supersedes competing choices and keeps summary preferences. | Append the surviving events once at the expected position. | `planning_return or return_takes_priority` |
+| Unread sources precede design. Completing design releases only unverified checks. | Update readiness after verifying materials. | `source_and_criteria_gaps` |
+| A return supersedes competing choices and keeps refusals in proposal order. | Append the surviving events once at the expected position. | `planning_return or return_takes_priority or ordered_refusals` |
 | Selection survives replay. A rejected selection grants no target. | Authorize and dispatch only the selected check. | `selected_check or refused_return` |
 | A reread withdraws credit only for that check. A pending reread cannot be requested twice. | Bind a new receipt to the correct request and check freshness. | `requested_reread or pending_reread` |
 | Open questions, blocked checks and missing sources constrain progress. | Restore the current obligations and evidence visibility. | `exploratory_question or unavailable_checks or planner_visibility` |

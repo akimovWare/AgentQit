@@ -238,8 +238,15 @@ def test_source_and_criteria_gaps_precede_execution():
     unread = view(READ, unread_changes=("edit",))
     assert unread.next().stage == "sources" and unread.next().targets == ("edit",)
     assert view(READ, criteria_ready=False).next().stage == "criteria"
-    assert view(READ, design_ready=False).next().stage == "design"
-    assert view(READ, active="execute", required=("A", "B")).next().targets == ("B",)
+
+    history = READ, unread.start()
+    design = view(*history, active=None, design_ready=False, required=("A", "B")).advance()
+    assert [(e.stage, e.status) for e in design.events] == [("sources", "completed"), ("design", "active")]
+    history += tuple(StageEvent.model_validate_json(e.model_dump_json()) for e in design.events)
+    execution = view(*history, active=None, required=("A", "B")).advance()
+    assert [(e.stage, e.status) for e in execution.events] == [("design", "completed"), ("execute", "active")]
+    assert execution.next.targets == ("B",)
+    assert not view(*history, *execution.events, active=None, required=("A", "B")).advance().events
 
 
 def test_only_confirmed_absence_of_a_goal_permits_omitting_design_and_execution():
@@ -686,8 +693,20 @@ def test_planner_visibility_cannot_withdraw_or_grant_verified_coverage():
     request = RETURN.model_copy(update={"ref": "f"})
     assert hidden.advance((request,)).rejected[0].reason == "FRESH_BASIS_REQUIRED"
     assert hidden.finish("Both verified", ref="f").ref == "f"
-    visible = view(DESIGN, receipt, visible_refs=("f",), **options)
+    general = READ.model_copy(update={"order": 3, "ref": "all", "role": "context", "check": None})
+    history = DESIGN, receipt, general
+    visible = view(*history, visible_refs=("f",), **options)
     assert visible.bases("design", "A") == ("f",) and not visible.bases("design", "B")
+    assert not visible.bases("design", None)
+    saved = (type(e).model_validate_json(e.model_dump_json()) for e in (*history, *visible.advance().events))
+    resumed = view(*saved, active=None, required=("A", "B"), visible_refs=("all",))
+    assert resumed.progress.passed == ("A", "B") and not resumed.bases("design", "A")
+    assert resumed.bases("design", None) == ("all",)
+    broad = request.model_copy(update={"ref": "all", "check": None})
+    assert resumed.advance((request, broad)).outcomes == (
+        Refusal(proposal=request, reason="FRESH_BASIS_REQUIRED"),
+        broad,
+    )
     stale = view(DESIGN, receipt.model_copy(update={"eligible": False}), visible_refs=("f",), **options)
     assert stale.next().targets == ("A", "B") and not stale.bases("design", "A")
 
