@@ -65,7 +65,11 @@ def _complete(feature: Feature, analysis: Analysis) -> list[Gap]:
         raise rejected("UNGROUNDED_ANALYSIS")
     result = [Gap(reason="unexamined_change", ref=ref) for ref in sorted(changes - set(analysis.changes))]
     result.extend(Gap(reason="unexamined_requirement", ref=ref) for ref in sorted(requirements - refs))
-    if feature.incomplete or not changes:
+    if (
+        feature.incomplete
+        or not changes
+        or any(not s.excerpt.strip() for s in feature.sources if s.ref in refs | requirements | changes)
+    ):
         result.append(Gap(reason="incomplete_sources", ref=feature.key))
     if analysis.questions:
         result.append(Gap(reason="open_question", ref=feature.key))
@@ -120,6 +124,16 @@ def review(feature: Feature, analysis: Analysis, proposal: Proposal) -> tuple[Ga
             if len(gaps) > MAX_CASES * 3:
                 raise rejected("DESIGN_SPACE_LIMIT")
     return tuple(gaps)
+
+
+def observable_cases(design: Design, reviewed: tuple[Gap, ...]) -> tuple[Scenario, ...]:
+    """Keep local binding failures out of reads. Unknown or ambiguous scope blocks the proposal."""
+    if design.gaps != reviewed or any(
+        g.reason not in {"missing_vector", "untested_requirement", "open_question", "invalid_binding"} for g in reviewed
+    ):
+        return ()
+    invalid = {g.ref for g in reviewed if g.reason == "invalid_binding"}
+    return tuple(case for case in design.proposal.cases if case.name not in invalid)
 
 
 def _classify(feature: Feature, proposal: Proposal) -> tuple:

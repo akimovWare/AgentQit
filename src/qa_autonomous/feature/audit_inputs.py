@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from qa_autonomous.core.state import Run
 from qa_autonomous.feature.agent import Prepared
 from qa_autonomous.feature.audit import Audit, Evidence, Target
-from qa_autonomous.feature.design import review
+from qa_autonomous.feature.design import observable_cases, review
 from qa_autonomous.feature.runner import Observation, Result, Signal
 from qa_autonomous.sdk.design import Gap, Objective, Requirement, Source, Vector
 from qa_autonomous.sdk.messages import Stamp, digest, rejected
@@ -20,27 +20,36 @@ def from_feature(
     feature, design = task.feature, task.design
     if feature.ref != design.feature_ref:
         raise rejected("SOURCE_MOVED")
-    gaps = list(dict.fromkeys((*task.gaps, *review(feature, design.analysis, design.proposal))))
+    reviewed = review(feature, design.analysis, design.proposal)
+    gaps = list(dict.fromkeys((*task.gaps, *reviewed)))
     sources = {s.ref: s for s in feature.sources}
     gaps.extend(
         Gap(reason="unverified_source", ref=s.ref)
         for s in feature.sources
-        if s.kind in {"change", "requirement"} and s.ref not in pins
+        if (s.kind in {"change", "requirement"} or any(c.source == s.ref for c in design.analysis.requirements))
+        and s.ref not in pins
     )
     # Display the host's approved text. Model paraphrases and risks cannot replace it.
     criteria = tuple(
         c.model_copy(update={"behavior": sources[c.source].excerpt[:500]}) for c in design.analysis.requirements
     )
-    bindings = {b.capability: b for b in task.inventory.available}
+    cases = observable_cases(design, reviewed)
+    capabilities = {cap for case in design.proposal.cases for cap in case.capabilities}
+    unavailable = {g.ref for g in task.inventory.gaps}
     targets = []
-    for case in design.proposal.cases:
-        binding = bindings.get(case.capabilities[0]) if len(case.capabilities) == 1 else None
-        if not binding:
+    for case in cases:
+        if (
+            len(case.capabilities) != 1
+            or unavailable - capabilities
+            or case.capabilities[0] in unavailable
+            or not any(b.capability == case.capabilities[0] for b in task.inventory.available)
+        ):
             gaps.append(Gap(reason="missing_capability", ref=case.name))
             continue
         if case.name not in subjects or not case.vector:
             gaps.append(Gap(reason="unbound_target", ref=case.name))
             continue
+        binding = task.inventory.resolve(case.capabilities[0])
         targets.append(
             Target(
                 check=case.name,
@@ -85,9 +94,13 @@ def collect(
         or current.targets != audit.targets
         or set(current.sources) != set(audit.sources)
         or current.criteria != audit.criteria
+        or not set(current.questions) <= set(audit.questions)
+        or current.next(now).stage == "sources"
         or not set(current.gaps) <= set(audit.gaps)
     ):
         raise rejected("EVIDENCE_SCOPE_MISMATCH")
+    if len({row.case for row in result.outcomes}) != len(result.outcomes):
+        raise rejected("DUPLICATE_EVIDENCE")
     objectives = {obj.name: obj for obj in task.feature.objectives}
     cases = {c.name: c for c in task.design.proposal.cases}
     gaps = list(audit.gaps)

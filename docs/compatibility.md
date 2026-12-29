@@ -208,3 +208,21 @@ JSON and contributes to `Plan.ref`. Changing a link requires a new run.
 Keep the plan and provider schema pinned for the lifetime of a run. Resume
 uses the saved plan and leaves published snapshots unchanged. See the
 [offline example](autonomous.md#require-one-check-to-pass-before-another).
+
+## Feature audit and exploration
+
+The experimental Python call `Audit.skip_exploration(reason)` is replaced
+by `Audit.skip_exploration(reason, now)`. This is a breaking call signature
+change. Pass the same current UTC `Stamp` used for the host's coverage check.
+The pure audit has no clock and cannot infer freshness from the most recent
+record. A nonblank explanation alone no longer permits a skip. Resolve
+outstanding obligations first, collect an exploratory observation, or report
+an explicit stop. An accepted skip still requires audit. See the
+[host decision example](feature-audit.md). The serialized audit, report,
+plan, CLI and MCP formats and the `prerequisites` field are unchanged.
+
+The experimental Python `Audit` and `Report` include an optional
+`challenges` array only after a host challenges evidence. Existing documents
+load with an empty history. Readers that reject unknown fields need the
+matching version to read a challenged document. The original observation
+references, plan and journal remain unchanged.

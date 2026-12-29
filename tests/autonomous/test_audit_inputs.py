@@ -182,7 +182,7 @@ async def test_reaudit_saved_run_without_model_or_freshness_reset(tmp_path):
     sources = (Source(ref=plan.source, kind="requirement", revision=plan.revision, excerpt=plan.goal),)
     now = utc_now()
     assert from_run(saved, sources=()).next(now).stage == "sources"
-    audit = from_run(saved, sources=sources).skip_exploration("Offline scope is exhausted")
+    audit = from_run(saved, sources=sources).skip_exploration("Offline scope is exhausted", now)
     assert audit.report(now).verdict == "PASS"
     assert audit.report(after(now, 601)).verdict == "INCONCLUSIVE"
     key = plan.checks[0].check_id
@@ -258,7 +258,7 @@ async def test_saved_dependency_requires_fresh_correlated_records(tmp_path):
     shifted = dependency.model_copy(update={"observation": later, "checksum": digest(later)})
     saved.records[first.check_id] = shifted
     saved.records[second.check_id] = check.model_copy(update={"refs": (shifted.ref,)})
-    rolled_back = from_run(saved, sources=sources).skip_exploration("Offline scope")
+    rolled_back = from_run(saved, sources=sources)
     assert rolled_back.report(later.observed_at).verdict == "INCONCLUSIVE"
     saved.records.pop(first.check_id)
     saved.records[second.check_id] = check
@@ -287,7 +287,7 @@ async def test_feature_key_change_cannot_reuse_a_pass_or_exploration(feature_tas
     result = (await agent.execute(audit.run, task)).result
     now = utc_now()
     done = collect(audit, task, result, oracle=host.oracle, verify=host.verify, now=now).skip_exploration(
-        "Original task only"
+        "Original task only", now
     )
     assert done.report(now).verdict == "PASS"
 
@@ -338,7 +338,7 @@ async def test_partial_run_still_owes_its_independent_mandatory_precondition(tmp
 
     partial = await drive(run)
     assert list(partial.records) == [assertion.check_id] and not partial.gaps
-    audit = from_run(partial, sources=sources).skip_exploration("Fixed offline scope")
+    audit = from_run(partial, sources=sources)
     if mandatory:
         assert audit.report(utc_now()).verdict == "INCONCLUSIVE"
         assert audit.next(utc_now()).targets == (setup.check_id,)
@@ -347,7 +347,8 @@ async def test_partial_run_still_owes_its_independent_mandatory_precondition(tmp
     complete = await drive(partial)
     await store.aclose()
     assert (
-        from_run(complete, sources=sources).skip_exploration("Fixed offline scope").report(utc_now()).verdict == "PASS"
+        from_run(complete, sources=sources).skip_exploration("Fixed offline scope", utc_now()).report(utc_now()).verdict
+        == "PASS"
     )
 
 
@@ -358,7 +359,7 @@ async def test_new_change_revision_retires_old_results(feature_task):
     result = (await agent.execute(audit.run, task)).result
     now = utc_now()
     done = collect(audit, task, result, oracle=host.oracle, verify=host.verify, now=now).skip_exploration(
-        "Reviewed original change"
+        "Reviewed original change", now
     )
     rule, change = task.feature.sources
 
@@ -374,7 +375,9 @@ async def test_new_change_revision_retires_old_results(feature_task):
         subjects={t.check: t.subject for t in audit.targets},
     )
     revised = done.revised(plan)
-    assert revised.skip_exploration("Independent review").report(now).verdict == "INCONCLUSIVE"
+    assert revised.report(now).verdict == "INCONCLUSIVE"
+    with pytest.raises(RuntimeFailure):
+        revised.skip_exploration("Independent review", now)
     assert revised.next(now).stage == "execute"
     assert revised.facts == done.facts and all(row.evidence is None for row in revised.report(now).checks)
 
@@ -439,11 +442,7 @@ async def test_an_outcome_cannot_supply_its_own_oracle(feature_task):
     assert bad.verdict == "FAIL" and [r.value for r in bad.readings] == [False, False]
     forged = bad.model_copy(update={"expected": False, "verdict": "PASS", "reason": "OBSERVED"})
     amended = result.model_copy(update={"verdict": "PASS", "outcomes": (good, forged)})
-    report = (
-        collect(audit, task, amended, oracle=host.oracle, verify=host.verify, now=utc_now())
-        .skip_exploration("Bounded")
-        .report(utc_now())
-    )
+    report = collect(audit, task, amended, oracle=host.oracle, verify=host.verify, now=utc_now()).report(utc_now())
     assert report.verdict == "INCONCLUSIVE"
     assert report.checks[0].verdict == "PASS" and report.checks[1].reason == "ORACLE_MISMATCH"
     assert report.checks[1].evidence.expected == "True"
@@ -591,3 +590,210 @@ def test_optional_check_preserves_its_expectation_without_overriding_mandatory_r
     assert report.checks[1].target.expectation == "dark"
     assert not report.checks[1].target.mandatory
     assert "1/1 mandatory checked" in report.text()
+
+
+@pytest.mark.anyio
+async def test_partial_cycle_reads_once_and_revisits_only_the_missing_requirement(tmp_path):
+    report = await EXAMPLE["run"](tmp_path, partial=True)
+    assert [s.stage for s in report.steps] == ["sources", "criteria", "design", "execute", "explore", "audit", "design"]
+    checked, adjacent = report.checks
+    fact, probe = report.history
+    records = RunStore(tmp_path).records()
+    assert len(records) == 2 and {r.input["subject"] for r in records} == {"seat-0", "seat-1"}
+    assert report.steps[3].targets == (checked.target.check,)
+    assert checked.verdict == "PASS" and checked.evidence == fact
+    assert adjacent.evidence == probe and probe.check != fact.check
+    assert {digest(r.payload()) for r in records} == {*fact.refs, *probe.refs}
+    assert probe.refs[0] in report.exploration
+    assert report.verdict == "INCONCLUSIVE" and report.stop == "NO_PROGRESS"
+    assert report.next.stage == "design" and report.next.targets == ("waitlist",)
+    assert report.gaps == (Gap(reason="untested_requirement", ref="waitlist"),)
+    assert Report.model_validate_json(report.model_dump_json()) == report
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("question", [False, True])
+async def test_selected_read_with_an_unfinished_table_keeps_all_outstanding_work(feature_task, question):
+    agent, host, initial = feature_task
+
+    class Partial(TableDesigner):
+        async def analyze(self, feature):
+            analysis = await super().analyze(feature)
+            if question:
+                return analysis.model_copy(update={"questions": ("Which other channels display availability?",)})
+            return analysis
+
+        async def propose(self, feature, analysis, feedback):
+            proposal = await super().propose(feature, analysis, feedback)
+            return proposal.model_copy(update={"cases": proposal.cases[:1]})
+
+    agent = replace(agent, designer=Partial())
+    task = await agent.inspect(initial.feature.key)
+    (first,) = task.design.proposal.cases
+    assert (await agent.execute("trial", task)).result is None
+    assert not host.store.records()
+    audit = host.audit = from_feature(
+        task, run="trial", build=EXAMPLE["BUILD"], pins=EXAMPLE["PINS"], subjects={first.name: "seat-0"}
+    )
+    step = audit.next(utc_now())
+    assert step.stage == "execute" and step.targets == (first.name,)
+    result = (await agent.execute(audit.run, task, observe=step.targets)).result
+    assert result.verdict == "INCONCLUSIVE" and result.outcomes[0].verdict == "PASS"
+    assert len(host.store.records()) == 1 and not result.outcomes[0].receipts
+    now = utc_now()
+    captured = collect(audit, task, result, oracle=host.oracle, verify=host.verify, now=now)
+    assert len(captured.facts) == 1 and captured.next(now).stage == "explore"
+    assert collect(captured, task, result, oracle=host.oracle, verify=host.verify, now=now) == captured
+    with pytest.raises(RuntimeFailure):
+        captured.skip_exploration("No additional risk", now)
+    stopped = captured.report(now, stop="NEEDS_DECISION")
+    assert stopped.next.stage == ("criteria" if question else "design")
+    assert stopped.verdict == "INCONCLUSIVE" and stopped.exploration is None
+    assert bool(stopped.questions) == question and any(g.reason == "missing_vector" for g in stopped.gaps)
+    refused = collect(audit, task, result, oracle=host.oracle, verify=lambda *_: None, now=now)
+    assert not refused.facts and refused.report(now).checks[0].verdict == "INCONCLUSIVE"
+    with pytest.raises(RuntimeFailure):
+        collect(
+            audit,
+            task,
+            result.model_copy(update={"outcomes": result.outcomes * 2}),
+            oracle=host.oracle,
+            verify=host.verify,
+            now=now,
+        )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("issue", ["missing-source", "duplicate", "bad-vector", "wrong-source"])
+async def test_partial_read_cannot_bypass_design_validation(feature_task, issue):
+    agent, host, original = feature_task
+    feature = original.feature
+    if issue == "missing-source":
+        feature = feature.model_copy(update={"incomplete": True})
+
+    async def snapshot(key):
+        return feature
+
+    class Invalid(TableDesigner):
+        async def propose(self, feature, analysis, feedback):
+            proposal = await super().propose(feature, analysis, feedback)
+            first, second = proposal.cases
+            if issue == "duplicate":
+                second = second.model_copy(update={"name": first.name})
+            if issue == "bad-vector":
+                first = first.model_copy(update={"vector": first.vector.model_copy(update={"values": ()})})
+            if issue == "wrong-source":
+                first = first.model_copy(update={"requirement": "other"})
+            return proposal.model_copy(update={"cases": (first, second)})
+
+    agent = replace(agent, snapshot=snapshot, designer=Invalid())
+    task = await agent.inspect(feature.key)
+    selected = (task.design.proposal.cases[0].name,)
+    audit = from_feature(
+        task, run="trial", build=EXAMPLE["BUILD"], pins=EXAMPLE["PINS"], subjects={selected[0]: "seat-0"}
+    )
+    assert selected[0] not in audit.next(utc_now()).targets
+    with pytest.raises(RuntimeFailure):
+        await agent.execute("trial", task, observe=selected)
+    with pytest.raises(RuntimeFailure):
+        await Executor(host, task.inventory, "local").run("trial", feature, task.design, observe=selected)
+    assert not host.store.records()
+
+
+@pytest.mark.anyio
+async def test_bad_binding_is_local_and_never_accepted_as_a_read(feature_task):
+    agent, host, initial = feature_task
+
+    class BadBinding(TableDesigner):
+        async def propose(self, feature, analysis, feedback):
+            proposal = await super().propose(feature, analysis, feedback)
+            first, second = proposal.cases
+            second = second.model_copy(update={"capabilities": ("unknown",)})
+            return proposal.model_copy(update={"cases": (first, second)})
+
+    agent = replace(agent, designer=BadBinding())
+    task = await agent.inspect(initial.feature.key)
+    good, bad = task.design.proposal.cases
+    assert Gap(reason="invalid_binding", ref=bad.name) in task.gaps
+    audit = host.audit = from_feature(
+        task,
+        run="trial",
+        build=EXAMPLE["BUILD"],
+        pins=EXAMPLE["PINS"],
+        subjects={good.name: "seat-0", bad.name: "seat-1"},
+    )
+    step = audit.next(utc_now())
+    assert step.stage == "execute" and step.targets == (good.name,)
+    for selection in ((bad.name,), (good.name, bad.name)):
+        with pytest.raises(RuntimeFailure):
+            await agent.execute(audit.run, task, observe=selection)
+        with pytest.raises(RuntimeFailure):
+            await Executor(host, task.inventory, "local").run(audit.run, task.feature, task.design, observe=selection)
+    assert not host.store.records()
+    result = (await agent.execute(audit.run, task, observe=step.targets)).result
+    checked = collect(audit, task, result, oracle=host.oracle, verify=host.verify, now=utc_now())
+    assert len(host.store.records()) == 1 and checked.facts[0].check == good.name
+    assert checked.report(utc_now()).verdict == "INCONCLUSIVE"
+    assert checked.next(utc_now()).stage == "explore"
+
+
+@pytest.mark.anyio
+async def test_two_confirmed_mismatches_and_an_independent_pass_forbid_skip(feature_task):
+    agent, host, initial = feature_task
+    host.reproduce = True
+    task = await agent.inspect(initial.feature.key)
+    audit = host.audit = from_feature(
+        task,
+        run="trial",
+        build=EXAMPLE["BUILD"],
+        pins=EXAMPLE["PINS"],
+        subjects={t.check: t.subject for t in host.audit.targets},
+    )
+    result = (await agent.execute(audit.run, task, observe=audit.next(utc_now()).targets)).result
+    now = utc_now()
+    captured = collect(audit, task, result, oracle=host.oracle, verify=host.verify, now=now)
+    good, bad = captured.facts
+    assert good.verdict == "PASS" and bad.verdict == "FAIL" and len(bad.refs) == 2
+    assert len(host.store.records()) == 3
+    with pytest.raises(RuntimeFailure):
+        captured.skip_exploration("No additional risk", now)
+    assert captured.report(now, stop="AUDIT_UNAVAILABLE").verdict == "FAIL"
+
+
+@pytest.mark.anyio
+async def test_selected_read_rejects_reassigned_names_before_any_io(feature_task):
+    agent, host, initial = feature_task
+    extra = Source(ref="waitlist", revision="r4", kind="requirement", excerpt="Notify the next waiting visitor.")
+    feature = initial.feature.model_copy(update={"sources": (*initial.feature.sources, extra)})
+    calls = []
+
+    async def snapshot(key):
+        calls.append("snapshot")
+        return feature
+
+    agent = replace(agent, snapshot=snapshot)
+    task = await agent.inspect(feature.key)
+    first, second = task.design.proposal.cases
+    assert Gap(reason="untested_requirement", ref=extra.ref) in task.gaps
+    audit = host.audit = from_feature(
+        task,
+        run="trial",
+        build=EXAMPLE["BUILD"],
+        pins={**EXAMPLE["PINS"], extra.ref: extra.revision},
+        subjects={first.name: "seat-0", second.name: "seat-1"},
+    )
+    selected = audit.next(utc_now()).targets[:1]
+    proposal = task.design.proposal.model_copy(
+        update={
+            "cases": (first.model_copy(update={"name": second.name}), second.model_copy(update={"name": first.name}))
+        }
+    )
+    reassigned = replace(task, design=task.design.model_copy(update={"proposal": proposal}))
+    calls.clear()
+    with pytest.raises(RuntimeFailure) as error:
+        await agent.execute(audit.run, reassigned, observe=selected)
+    assert error.value.code == "PREPARED_TASK_CHANGED"
+    assert not calls and not host.store.records()
+    result = (await agent.execute(audit.run, task, observe=selected)).result
+    assert result.design == task.design.ref and len(host.store.records()) == 1
+    assert result.outcomes[0].subject == "seat-0"

@@ -8,7 +8,7 @@ from typing import Protocol
 from pydantic import TypeAdapter
 
 from qa_autonomous.feature.catalog import Inventory
-from qa_autonomous.feature.design import review
+from qa_autonomous.feature.design import observable_cases, review
 from qa_autonomous.feature.fixtures import FixtureHost, Intent, Lease, Receipt, State, Transition, prepare, route
 from qa_autonomous.sdk.design import Design, Feature, Fingerprint, Objective, Scenario, Vector
 from qa_autonomous.sdk.messages import Id, Message, Operation, Verdict, digest, rejected, utc_now
@@ -59,6 +59,35 @@ class Host(FixtureHost, Protocol):
     async def read(self, lease: Lease, objective: Objective, vector: Vector) -> Observation: ...
 
 
+def select_cases(
+    feature: Feature, design: Design, inventory: Inventory, observe: tuple[str, ...] | None
+) -> tuple[Scenario, ...]:
+    """Recheck the original proposal before narrowing it to authorized reads."""
+    if design.feature_ref != feature.ref:
+        raise rejected("INCOMPLETE_DESIGN")
+    cases = observable_cases(design, review(feature, design.analysis, design.proposal))
+    if not cases or (design.gaps and observe is None):
+        raise rejected("INCOMPLETE_DESIGN")
+    if observe is not None:
+        omitted = {cap for c in design.proposal.cases if c.name not in observe for cap in c.capabilities}
+        cases = tuple(c for c in cases if c.name in observe)
+        selected = {cap for c in cases for cap in c.capabilities}
+        if (
+            not cases
+            or len(set(observe)) != len(observe)
+            or len(cases) != len(observe)
+            or {c.name for c in cases} != set(observe)
+            or any(gap.ref not in omitted - selected for gap in inventory.gaps)
+        ):
+            raise rejected("INVALID_OBSERVATION_SCOPE")
+    objectives = {obj.name: obj for obj in feature.objectives}
+    for case in cases:
+        if not case.vector or case.capabilities != (objectives[case.vector.objective].capability,):
+            raise rejected("UNBOUND_CASE_STEP")
+        inventory.resolve(case.capabilities[0])
+    return cases
+
+
 @dataclass(frozen=True)
 class Executor:
     host: Host
@@ -72,32 +101,14 @@ class Executor:
     ) -> Result:
         _ID.validate_python(run, strict=True)
         _ID.validate_python(self.actor, strict=True)
-        if design.feature_ref != feature.ref or design.gaps or review(feature, design.analysis, design.proposal):
-            raise rejected("INCOMPLETE_DESIGN")
-        cases = design.proposal.cases
-        executor = self
-        if observe is not None:
-            omitted = {cap for c in cases if c.name not in observe for cap in c.capabilities}
-            cases = tuple(c for c in cases if c.name in observe)
-            selected = {cap for c in cases for cap in c.capabilities}
-            if (
-                not cases
-                or len(cases) != len(observe)
-                or any(gap.ref not in omitted - selected for gap in self.inventory.gaps)
-            ):
-                raise rejected("INVALID_OBSERVATION_SCOPE")
-            executor = replace(self, transitions=())
+        cases = select_cases(feature, design, self.inventory, observe)
+        executor = self if observe is None else replace(self, transitions=())
         if (self.inventory.gaps and observe is None) or (
             self.max_steps is not None and (type(self.max_steps) is not int or self.max_steps < 0)
         ):
             raise rejected("INCOMPLETE_INVENTORY")
         for transition in executor.transitions:
             self.inventory.resolve(transition.capability)
-        objectives = {obj.name: obj for obj in feature.objectives}
-        for case in cases:
-            if not case.vector or case.capabilities != (objectives[case.vector.objective].capability,):
-                raise rejected("UNBOUND_CASE_STEP")
-            self.inventory.resolve(case.capabilities[0])
         build = _ID.validate_python(await self.host.ready(feature), strict=True)
         results: list[Outcome] = []
         for case in cases:
@@ -106,7 +117,12 @@ class Executor:
             if outcome.reason in ("WRITE_UNRESOLVED", "BUILD_CHANGED", "ACCESS_DENIED"):
                 break
         verdict = "PASS"
-        if len(results) != len(design.proposal.cases) or any(r.verdict == "INCONCLUSIVE" for r in results):
+        if (
+            design.gaps
+            or self.inventory.gaps
+            or len(results) != len(design.proposal.cases)
+            or any(r.verdict == "INCONCLUSIVE" for r in results)
+        ):
             verdict = "INCONCLUSIVE"
         if any(r.verdict == "FAIL" for r in results):
             verdict = "FAIL"

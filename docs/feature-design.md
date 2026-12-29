@@ -20,7 +20,7 @@ A [feature document](../examples/autonomous/pass-check.json) identifies the
 version being tested, the requirement text, change excerpts and optional
 previous cases. Only requirements and approved contracts can anchor a
 business expectation. Diffs identify risk. An incomplete source, a missing
-change, a blocking question or an untested requirement stops execution.
+change, a blocking question or an untested requirement stops full execution.
 
 An embedding host implements `Designer` from `qa_autonomous.sdk.design`.
 `analyze` extracts behavior, change references, risk and priority.
@@ -74,7 +74,13 @@ async def assess(key, request_id, snapshot, designer, inventory, execution):
 
 For separate inspection and approval, use `inspect(key)` followed by
 `execute(request_id, prepared)`. Both paths recheck the source and inventory
-before opening the executor. A changed input requires a new plan.
+before opening the executor. Pass the original inspected task unchanged.
+Renaming or reassigning cases invalidates its approval. A changed input
+requires a new inspection.
+For a partial design, use the [host decision loop](feature-audit.md)
+and pass the exact `execute` targets as `observe=step.targets`. This read-only
+path validates each selected binding. A successful subset leaves the
+unresolved obligations open. The ordinary `run` path remains strict.
 
 When a read is missing, a host can authorize a single GET by service,
 operation ID, exact path, parameter names and a SHA-256 digest of trusted
