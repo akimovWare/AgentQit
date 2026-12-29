@@ -238,8 +238,15 @@ def test_source_and_criteria_gaps_precede_execution():
     unread = view(READ, unread_changes=("edit",))
     assert unread.next().stage == "sources" and unread.next().targets == ("edit",)
     assert view(READ, criteria_ready=False).next().stage == "criteria"
-    assert view(READ, design_ready=False).next().stage == "design"
-    assert view(READ, active="execute", required=("A", "B")).next().targets == ("B",)
+
+    history = READ, unread.start()
+    design = view(*history, active=None, design_ready=False, required=("A", "B")).advance()
+    assert [(e.stage, e.status) for e in design.events] == [("sources", "completed"), ("design", "active")]
+    history += tuple(StageEvent.model_validate_json(e.model_dump_json()) for e in design.events)
+    execution = view(*history, active=None, required=("A", "B")).advance()
+    assert [(e.stage, e.status) for e in execution.events] == [("design", "completed"), ("execute", "active")]
+    assert execution.next.targets == ("B",)
+    assert not view(*history, *execution.events, active=None, required=("A", "B")).advance().events
 
 
 def test_only_confirmed_absence_of_a_goal_permits_omitting_design_and_execution():
@@ -481,8 +488,8 @@ def test_new_question_outranks_an_action_but_an_old_discovery_cannot_be_reused()
     assert turn.next.stage == "execute" and turn.events[0].ref == risk.ref
     resumed = StageEvent(stage="explore", status="resumed", order=6, turn=4, revision="v1", reason="Try again")
     probe = view(READ, risk, resumed, active=None, turn=4, pending_actions=("read",))
-    assert probe.advance().next.stage == "explore"
-    assert probe._discovery is None
+    waiting = probe.advance()
+    assert waiting.next.stage == "explore" and not waiting.events
 
 
 def test_no_plan_audit_response_can_request_review_without_any_reads():
@@ -686,8 +693,20 @@ def test_planner_visibility_cannot_withdraw_or_grant_verified_coverage():
     request = RETURN.model_copy(update={"ref": "f"})
     assert hidden.advance((request,)).rejected[0].reason == "FRESH_BASIS_REQUIRED"
     assert hidden.finish("Both verified", ref="f").ref == "f"
-    visible = view(DESIGN, receipt, visible_refs=("f",), **options)
+    general = READ.model_copy(update={"order": 3, "ref": "all", "role": "context", "check": None})
+    history = DESIGN, receipt, general
+    visible = view(*history, visible_refs=("f",), **options)
     assert visible.bases("design", "A") == ("f",) and not visible.bases("design", "B")
+    assert not visible.bases("design", None)
+    saved = (type(e).model_validate_json(e.model_dump_json()) for e in (*history, *visible.advance().events))
+    resumed = view(*saved, active=None, required=("A", "B"), visible_refs=("all",))
+    assert resumed.progress.passed == ("A", "B") and not resumed.bases("design", "A")
+    assert resumed.bases("design", None) == ("all",)
+    broad = request.model_copy(update={"ref": "all", "check": None})
+    assert resumed.advance((request, broad)).outcomes == (
+        Refusal(proposal=request, reason="FRESH_BASIS_REQUIRED"),
+        broad,
+    )
     stale = view(DESIGN, receipt.model_copy(update={"eligible": False}), visible_refs=("f",), **options)
     assert stale.next().targets == ("A", "B") and not stale.bases("design", "A")
 
@@ -801,3 +820,89 @@ def test_pending_reread_refusal_preserves_the_basis_and_other_checks():
     updated = READ.model_copy(update={"ref": "new", "order": 7, "turn": 4, "check": "B"})
     state = view(*journal, second, *both.events, updated, turn=4, active=None, required=("A", "B"))
     assert state.next().targets == ("A",)
+
+
+def test_other_revisions_keep_the_journal_position_and_reference_namespace_but_grant_no_credit():
+    other = READ.model_copy(update={"revision": "old", "order": 8, "turn": 3})
+    state = project(iter((DESIGN, other)), revision="v1", budget=1, work=WORK)
+    assert not state.observations and not state.verified
+    assert state.next().targets == ("A",)
+    assert state.start().order == 9
+    for changes, code in (
+        ({"order": 8, "turn": 3}, "INVALID_STAGE_HISTORY"),
+        ({"order": 9, "turn": 2}, "INVALID_STAGE_HISTORY"),
+        ({"order": 9, "turn": 3}, "DUPLICATE_EVIDENCE"),
+    ):
+        with pytest.raises(RuntimeFailure) as error:
+            view(DESIGN, other, READ.model_copy(update=changes))
+        assert error.value.code == code
+
+
+def test_planning_return_preserves_every_outcome_and_replays_only_the_surviving_events():
+    state = view(DESIGN, READ, active=None, required=("A", "B"))
+    choice = Proposal(stage="execute", check="B")
+    confirm = COMPLETE.model_copy(update={"stage": "criteria"})
+    back = RETURN.model_copy(update={"ref": "f"})
+    plan = state.plan(iter((choice, confirm, BRIEF, back, back, confirm)))
+    assert plan.outcomes == (
+        Refusal(proposal=choice, reason="STEP_NOT_AVAILABLE"),
+        Refusal(proposal=confirm, reason="SUPERSEDED_BY_REVISIT"),
+        BRIEF,
+        back,
+        Refusal(proposal=back, reason="DUPLICATE_PROPOSAL"),
+        Refusal(proposal=confirm, reason="REVISIT_PENDING"),
+    )
+    assert [(e.order, e.stage, e.status) for e in plan.events] == [
+        (3, "report", "facts_only"),
+        (4, "design", "reopened"),
+    ]
+    saved = type(plan).model_validate_json(plan.model_dump_json())
+    resumed = view(DESIGN, READ, *saved.events, active=None, required=("A", "B"))
+    assert resumed.next() == plan.priority and resumed.facts_only == {"report"}
+    assert resumed.plan((back,)).rejected == (Refusal(proposal=back, reason="FRESH_BASIS_REQUIRED"),)
+    assert resumed.advance().next.targets == ("B",)
+
+
+@pytest.mark.parametrize(
+    ("sample", "changes"),
+    [
+        (WORK, {"required": ("A", "A")}),
+        (WORK, {"blocked": ("B",)}),
+        (READ, {"check": None}),
+        (RISK, {"role": "verification"}),
+        (DESIGN, {"status": "facts_only"}),
+        (DESIGN, {"status": "reopened"}),
+        (DESIGN, {"status": "resumed", "ref": "f"}),
+        (DESIGN, {"reason": " "}),
+    ],
+)
+def test_inconsistent_journal_inputs_are_rejected_before_projection(sample, changes):
+    with pytest.raises(ValidationError):
+        type(sample).model_validate(sample.model_dump() | changes)
+
+
+@pytest.mark.parametrize(
+    ("facts", "reason"),
+    [
+        ({"required": (), "no_target": True}, "No applicable test target"),
+        ({"required": ("A", "B"), "blocked": ("B",)}, "Report unresolved obligations"),
+    ],
+)
+def test_a_report_preserves_the_reviewed_limitation_and_cannot_close_without_review(facts, reason):
+    journal = (READ.model_copy(update={"verifies": ("A", "B")}),) if facts.get("blocked") else ()
+    initial = view(*journal, active="execute", **facts)
+    assert "B" not in initial.verified
+    probe = initial.advance(finish=True)
+    journal += probe.events
+    review = view(*journal, active=None, **facts).advance(finish=True)
+    assert review.review_required and review.next.stage == "audit"
+    journal += review.events
+    audit = view(*journal, active=None, audit_ready=True, **facts)
+    journal += (audit.finish("Reviewed the limitation"),)
+    report = view(*journal, active=None, audit_ready=True, **facts).start()
+    assert (report.stage, report.reason) == ("report", reason)
+    journal += (StageEvent.model_validate_json(report.model_dump_json()),)
+    with pytest.raises(RuntimeFailure) as error:
+        view(*journal, active=None, **facts).finish("Publish")
+    assert error.value.code == "OPEN_OBLIGATIONS"
+    assert view(*journal, active=None, audit_ready=True, **facts).finish("Recorded").status == "completed"

@@ -48,6 +48,13 @@ def test_runtime_and_interface_import_boundaries():
         assert "qa_cli.app" not in imports, module
 
 
+def test_stage_projection_depends_only_on_journal_contracts():
+    modules = dict(dependencies())
+    projection = "qa_autonomous.sdk._stage_projection"
+    assert projection in modules["qa_autonomous.sdk.stages"]
+    assert modules[projection] & modules.keys() <= {"qa_autonomous.sdk.messages", "qa_autonomous.sdk.stage_contracts"}
+
+
 def test_internal_import_graph_is_acyclic():
     modules = dict(dependencies())
     graph = {name: imports & modules.keys() for name, imports in modules.items()}

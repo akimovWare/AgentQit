@@ -6,8 +6,9 @@ import os
 import sqlite3
 import stat
 import sys
-from contextlib import closing
+from contextlib import aclosing, closing
 from threading import Event
+from unittest.mock import AsyncMock
 
 import anyio
 import httpx
@@ -28,7 +29,7 @@ from qa_runtime.workspace import Workspace
 pytestmark = pytest.mark.anyio
 
 
-def workspace(tmp_path, *, environment="qa", timeout=60):
+def workspace(tmp_path, *, environment="qa", timeout=60, retry_unauthorized=None):
     document = {
         "apiVersion": "agentqit/v1",
         "name": "orders",
@@ -37,11 +38,14 @@ def workspace(tmp_path, *, environment="qa", timeout=60):
         "limits": {"operationTimeoutSeconds": timeout},
     }
     (tmp_path / "agentqit.yaml").write_text(yaml.safe_dump(document))
+    service = {"baseUrl": "https://orders.invalid", "authRef": "token"}
+    if retry_unauthorized is not None:
+        service["retryUnauthorized"] = retry_unauthorized
     (tmp_path / "profile.yaml").write_text(
         yaml.safe_dump(
             {
                 "environment": environment,
-                "services": {"orders": {"baseUrl": "https://orders.invalid", "authRef": "token"}},
+                "services": {"orders": service},
                 "credentials": {"provider": "env", "bindings": {"orders/token": "ORDERS_TOKEN"}},
             }
         )
@@ -115,6 +119,22 @@ async def test_execution_auth_redaction_and_mutation_gate_share_the_runtime(tmp_
     assert result.exit_code == 0 and len(calls) == 2
     await app.aclose()
     assert (await app.invoke("orders.get", {"id": 3})).error.code == "APPLICATION_CLOSED"
+
+
+@pytest.mark.parametrize(("retry", "attempts"), [(None, 2), (True, 2), (False, 1)])
+async def test_invoke_retries_unauthorized_idempotent_post_per_service(tmp_path, retry, attempts):
+    ws = workspace(tmp_path, retry_unauthorized=retry)
+    ws.registry.get("orders.create").parameters["key"] = ParameterDefinition(
+        type="string", location="header", name="Idempotency-Key"
+    )
+    port = AsyncMock()
+    port.send.return_value = HttpResult(status_code=401)
+    app = WorkspaceApplication(ws, env={"ORDERS_TOKEN": "synthetic"}, http_factory=lambda: port, mutations_allowed=True)
+    async with aclosing(app):
+        result = await app.invoke("orders.create", {"key": "order-1"}, allow_mutation=True)
+    assert result.exit_code == 0 and result.result["status_code"] == 401
+    sent = [call.args[0] for call in port.send.await_args_list]
+    assert [(r.method, r.headers["Idempotency-Key"]) for r in sent] == [("POST", "order-1")] * attempts
 
 
 class RecordingPort:
