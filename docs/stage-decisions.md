@@ -17,7 +17,9 @@ uv run --frozen --offline python examples/autonomous/stage_decisions.py
 
 Project one authenticated run at its confirmed revision. Call
 `state.plan(proposals=())` to record verified planning material without
-starting execution. For a response, call
+starting execution. It rejects selection or reopening of execution and
+exploration with `STEP_NOT_AVAILABLE`. Submit those choices to the
+turn API after persisting the plan. For a response, call
 `state.advance(proposals=(), *, finish=False, classify=False)`.
 Both accept only sequences of `Proposal`. Append the returned events
 once in order, at the positions assigned by the host. Project again after

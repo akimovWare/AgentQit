@@ -333,6 +333,8 @@ class State:
 
     def _accept(self, proposal: Proposal, *, planning: bool) -> StageEvent:
         stage, reason = proposal.stage, proposal.reason
+        if planning and stage in {"execute", "explore"} and proposal.action in {"select", "revisit"}:
+            raise rejected("STEP_NOT_AVAILABLE")
         if proposal.action == "skip":
             _check_reason(reason)
             if proposal.ref or proposal.check or not reason:

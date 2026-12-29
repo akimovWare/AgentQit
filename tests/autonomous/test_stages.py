@@ -751,3 +751,31 @@ def test_refused_return_still_records_the_host_transition_without_read_grants(ch
     resumed = view(READ, *reloaded, active=None, turn=4)
     assert resumed.active == resumed.next().stage == "explore"
     assert resumed.start() is None
+
+
+def test_stale_criteria_basis_records_a_targetless_host_entry_after_execution():
+    receipt = READ.model_copy(update={"order": 1, "turn": 1})
+    confirmed = CRITERIA.model_copy(update={"order": 2})
+    executing = StageEvent(stage="execute", status="active", revision="v1", order=3, turn=1, reason="Observe")
+    state = view(receipt, confirmed, executing, active="execute", turn=2, budget=4)
+    request = Proposal(stage="criteria", action="revisit", ref="f", check=None)
+    turn = state.advance((request,), finish=True)
+    assert turn.rejected == (Refusal(proposal=request, reason="FRESH_BASIS_REQUIRED"),)
+    assert [(e.stage, e.status) for e in turn.events] == [("execute", "completed"), ("explore", "active")]
+    assert not turn.next.targets and not turn.review_required
+    assert view(receipt, confirmed, executing, *turn.events, active=None).active == "explore"
+
+
+def test_planning_cannot_select_or_reopen_execution():
+    choice = Proposal(stage="execute", check="A")
+    initial = view(active=None)
+    plan = initial.plan((choice,))
+    assert not plan.accepted and plan.rejected[0].reason == "STEP_NOT_AVAILABLE"
+    assert [e.stage for e in plan.events] == ["sources", "criteria", "design"]
+    ready = view(*plan.events, active=None)
+    assert ready.advance((choice,)).next.targets == ("A",)
+    prior = DESIGN.model_copy(update={"stage": "execute"})
+    state = view(prior, READ, active=None)
+    revisit = Proposal(stage="execute", check="A", ref="f", action="revisit")
+    assert not state.plan((revisit,)).accepted
+    assert state.advance((revisit,)).priority.targets == ("A",)
