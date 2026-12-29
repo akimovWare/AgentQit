@@ -55,6 +55,23 @@ assert not turn.review_required
   the current evidence and the independent response. Complete the active
   audit with `state.finish(reason, ref=...)`. An SDK step carries no verdict.
 
+## Where the rules live
+
+| Start here | Responsibility |
+| --- | --- |
+| [`project` and `State`](../src/qa_autonomous/sdk/stages.py) | Project the verified journal once. Use `plan` or `decide`, then `advance` on the same state. |
+| [Stage contracts](../src/qa_autonomous/sdk/stage_contracts.py) | Immutable inputs and outputs, imported through `qa_autonomous.sdk.stages`. |
+| [Basis selection](../src/qa_autonomous/sdk/basis.py) | Freshness, exact scope and duplicate references. |
+| [Audit](../src/qa_autonomous/feature/audit.py) and [Workflow](../src/qa_autonomous/feature/workflow.py) | Bind feature evidence and host review to the shared selection rules. |
+| [Turn tests](../tests/autonomous/test_stages.py) and [execution tests](../tests/autonomous/test_partial_sources.py) | Replay decisions and verify that one selected target produces one synthetic receipt. |
+
+An accepted selection stays scoped to the requested check after a restart.
+A refusal grants no read. A new exploratory finding can bring an open
+question in the same scope back to execution. Keep its original position.
+Unavailable material with no pending read yields `needs_decision`.
+A design gap can coexist with a verified observation. Preserve the
+observation while revisiting that gap after exploration.
+
 ## Verified inputs
 
 The input messages are strict and frozen. Use keyword arguments. IDs use
