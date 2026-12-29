@@ -226,3 +226,21 @@ The experimental Python `Audit` and `Report` include an optional
 load with an empty history. Readers that reject unknown fields need the
 matching version to read a challenged document. The original observation
 references, plan and journal remain unchanged.
+
+## Partial feature sources and optional review
+
+Existing complete `qa.feature/v1` documents omit `Source.unavailable` and
+`Objective.source_pins`. They retain their fingerprints and execution calls.
+When any objective opts in, execution requires separate host confirmation
+through `pins=`. Unassigned objectives in that plan require confirmation of
+the entire snapshot. Older readers reject the optional fields. Finish
+the run with its original version and use a fully verified snapshot before
+returning to older software. See [partial sources](partial-sources.md).
+
+[Workflow](qa-workflow.md) adds an optional Python layer over `Audit`.
+Existing audit snapshots remain readable. New feature target bindings
+include each factor's location. Earlier bindings cannot attest to that
+distinction. Rebuilding an earlier plan with this runtime requires fresh
+evidence for the changed bindings. Finish active runs on their pinned
+runtime. Save the entire workflow to resume independent review. An audit alone
+cannot restore that decision.

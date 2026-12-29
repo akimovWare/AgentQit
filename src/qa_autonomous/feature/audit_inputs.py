@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from qa_autonomous.core.state import Run
 from qa_autonomous.feature.agent import Prepared
 from qa_autonomous.feature.audit import Audit, Evidence, Target
-from qa_autonomous.feature.design import observable_cases, review
+from qa_autonomous.feature.design import observable_cases, required_pins, review
 from qa_autonomous.feature.runner import Observation, Result, Signal
 from qa_autonomous.sdk.design import Gap, Objective, Requirement, Source, Vector
 from qa_autonomous.sdk.messages import Stamp, digest, rejected
@@ -20,20 +20,23 @@ def from_feature(
     feature, design = task.feature, task.design
     if feature.ref != design.feature_ref:
         raise rejected("SOURCE_MOVED")
+    task.require_approved()
     reviewed = review(feature, design.analysis, design.proposal)
     gaps = list(dict.fromkeys((*task.gaps, *reviewed)))
     sources = {s.ref: s for s in feature.sources}
+    objectives = {obj.name: obj for obj in feature.objectives}
+    required = {ref for obj in feature.objectives for ref, _ in required_pins(feature, obj)}
+    required.update(c.source for c in design.analysis.requirements)
     gaps.extend(
         Gap(reason="unverified_source", ref=s.ref)
         for s in feature.sources
-        if (s.kind in {"change", "requirement"} or any(c.source == s.ref for c in design.analysis.requirements))
-        and s.ref not in pins
+        if not s.unavailable and (s.kind in {"change", "requirement"} or s.ref in required) and s.ref not in pins
     )
     # Display the host's approved text. Model paraphrases and risks cannot replace it.
     criteria = tuple(
         c.model_copy(update={"behavior": sources[c.source].excerpt[:500]}) for c in design.analysis.requirements
     )
-    cases = observable_cases(design, reviewed)
+    cases = observable_cases(design, reviewed, feature=feature)
     capabilities = {cap for case in design.proposal.cases for cap in case.capabilities}
     unavailable = {g.ref for g in task.inventory.gaps}
     targets = []
@@ -50,13 +53,17 @@ def from_feature(
             gaps.append(Gap(reason="unbound_target", ref=case.name))
             continue
         binding = task.inventory.resolve(case.capabilities[0])
+        objective = objectives[case.vector.objective]
+        # The same value can be a fixture requirement or an operation input.
+        locations = {factor.name: factor.location for factor in objective.factors}
         targets.append(
             Target(
                 check=case.name,
                 criterion=case.requirement,
                 subject=subjects[case.name],
                 operation=binding.operation,
-                binding=digest([case.vector.key, digest(binding)]),
+                binding=digest([case.vector.key, digest(binding), locations]),
+                source_pins=objective.source_pins,
             )
         )
     return Audit(
@@ -96,6 +103,7 @@ def collect(
         or current.criteria != audit.criteria
         or not set(current.questions) <= set(audit.questions)
         or current.next(now).stage == "sources"
+        or audit.next(now).stage == "sources"
         or not set(current.gaps) <= set(audit.gaps)
     ):
         raise rejected("EVIDENCE_SCOPE_MISMATCH")

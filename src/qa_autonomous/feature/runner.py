@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Protocol
 
 from pydantic import TypeAdapter
 
 from qa_autonomous.feature.catalog import Inventory
-from qa_autonomous.feature.design import observable_cases, review
+from qa_autonomous.feature.design import observable_cases, required_pins, review
 from qa_autonomous.feature.fixtures import FixtureHost, Intent, Lease, Receipt, State, Transition, prepare, route
 from qa_autonomous.sdk.design import Design, Feature, Fingerprint, Objective, Scenario, Vector
 from qa_autonomous.sdk.messages import Id, Message, Operation, Verdict, digest, rejected, utc_now
@@ -60,12 +61,17 @@ class Host(FixtureHost, Protocol):
 
 
 def select_cases(
-    feature: Feature, design: Design, inventory: Inventory, observe: tuple[str, ...] | None
+    feature: Feature,
+    design: Design,
+    inventory: Inventory,
+    observe: tuple[str, ...] | None,
+    *,
+    pins: Mapping[str, str] | None = None,
 ) -> tuple[Scenario, ...]:
     """Recheck the original proposal before narrowing it to authorized reads."""
     if design.feature_ref != feature.ref:
         raise rejected("INCOMPLETE_DESIGN")
-    cases = observable_cases(design, review(feature, design.analysis, design.proposal))
+    cases = observable_cases(design, review(feature, design.analysis, design.proposal), feature=feature)
     if not cases or (design.gaps and observe is None):
         raise rejected("INCOMPLETE_DESIGN")
     if observe is not None:
@@ -84,6 +90,9 @@ def select_cases(
     for case in cases:
         if not case.vector or case.capabilities != (objectives[case.vector.objective].capability,):
             raise rejected("UNBOUND_CASE_STEP")
+        required = required_pins(feature, objectives[case.vector.objective])
+        if required and (not isinstance(pins, Mapping) or any(pins.get(ref) != rev for ref, rev in required)):
+            raise rejected("UNVERIFIED_SOURCE")
         inventory.resolve(case.capabilities[0])
     return cases
 
@@ -97,11 +106,17 @@ class Executor:
     max_steps: int | None = None
 
     async def run(
-        self, run: str, feature: Feature, design: Design, *, observe: tuple[str, ...] | None = None
+        self,
+        run: str,
+        feature: Feature,
+        design: Design,
+        *,
+        observe: tuple[str, ...] | None = None,
+        pins: Mapping[str, str] | None = None,
     ) -> Result:
         _ID.validate_python(run, strict=True)
         _ID.validate_python(self.actor, strict=True)
-        cases = select_cases(feature, design, self.inventory, observe)
+        cases = select_cases(feature, design, self.inventory, observe, pins=pins)
         executor = self if observe is None else replace(self, transitions=())
         if (self.inventory.gaps and observe is None) or (
             self.max_steps is not None and (type(self.max_steps) is not int or self.max_steps < 0)

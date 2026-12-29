@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Protocol, Self
 
-from pydantic import Field, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
-from qa_autonomous.sdk.messages import Id, Message, Operation, Refs, Text, digest
+from qa_autonomous.sdk.messages import Id, Message, Operation, Refs, Text, UniqueJSON, digest
 
 type Excerpt = Annotated[str, Field(min_length=1, max_length=4000)]
 type Priority = Literal["critical", "high", "normal"]
@@ -15,11 +15,27 @@ type Level = Annotated[int, Field(ge=-(10**12), le=10**12)]
 type Fingerprint = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 
-class Source(Message):
+def _distinct_pins(pins: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+    if len(dict(pins)) != len(pins):
+        raise ValueError("Duplicate source reference")
+    return pins
+
+
+type SourcePins = Annotated[tuple[tuple[Id, Id], ...], Field(max_length=50), AfterValidator(_distinct_pins)]
+
+
+class Source(UniqueJSON, Message):
     ref: Id
     kind: Literal["requirement", "contract", "change", "context", "existing"]
     revision: Id
-    excerpt: Excerpt
+    excerpt: Excerpt | Literal[""]
+    unavailable: Id | None = Field(default=None, exclude_if=lambda reason: reason is None)
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        if (self.unavailable is not None) != (self.excerpt == ""):
+            raise ValueError("An unavailable source requires a reason and an empty excerpt")
+        return self
 
 
 class Factor(Message):
@@ -39,7 +55,7 @@ class Factor(Message):
         return self
 
 
-class Objective(Message):
+class Objective(UniqueJSON, Message):
     """A trusted mapping from an acceptance source to a product oracle and a bounded test space."""
 
     name: Id
@@ -48,11 +64,14 @@ class Objective(Message):
     factors: Annotated[tuple[Factor, ...], Field(max_length=5)]
     coverage: Literal["all", "pairwise"] = "all"
     regression: bool = False
+    source_pins: SourcePins = Field(default=(), exclude_if=lambda pins: not pins)
 
     @model_validator(mode="after")
     def unique(self) -> Self:
         if len(set(f.name for f in self.factors)) != len(self.factors):
             raise ValueError("Duplicate factor")
+        if self.source_pins and self.source not in dict(self.source_pins):
+            raise ValueError("Pin the acceptance source")
         return self
 
 
@@ -85,7 +104,7 @@ class Prior(Message):
     revision: Id
 
 
-class Feature(Message):
+class Feature(UniqueJSON, Message):
     schema_id: Literal["qa.feature/v1"] = Field(alias="schema")
     key: Id
     title: Text
@@ -104,6 +123,12 @@ class Feature(Message):
             raise ValueError("Duplicate objective")
         if any(refs.get(o.source) not in ("requirement", "contract") for o in self.objectives):
             raise ValueError("A change cannot define expected behavior")
+        revisions = {(s.ref, s.revision) for s in self.sources}
+        for obj in self.objectives:
+            if obj.source_pins and (
+                not set(obj.source_pins) <= revisions or not any(refs[key] == "change" for key, _ in obj.source_pins)
+            ):
+                raise ValueError("Pin known source revisions including the change")
         if len({p.vector.key for p in self.previous}) != len(self.previous) or any(
             refs.get(p.ref) != "existing" for p in self.previous
         ):

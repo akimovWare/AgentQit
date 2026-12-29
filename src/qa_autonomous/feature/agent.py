@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field, replace
 
@@ -26,14 +26,19 @@ class Prepared:
 
     @property
     def stamp(self) -> str:
-        return digest(
-            [
-                self.feature.ref,
-                self.design.ref,
-                [digest(op) for op in self.inventory.generated],
-                [digest(binding) for binding in self.inventory.available],
-            ]
-        )
+        parts = [
+            self.feature.ref,
+            self.design.ref,
+            [digest(op) for op in self.inventory.generated],
+            [digest(binding) for binding in self.inventory.available],
+        ]
+        if self.inventory.gaps:
+            parts.append([digest(gap) for gap in self.inventory.gaps])
+        return digest(parts)
+
+    def require_approved(self) -> None:
+        if self.stamp != self._approved_stamp:
+            raise rejected("PREPARED_TASK_CHANGED")
 
 
 class Assessment(Message):
@@ -60,13 +65,14 @@ class FeatureAgent:
         task = Prepared(feature, proposal, await self.inventory(proposal))
         return replace(task, _approved_stamp=task.stamp)
 
-    async def execute(self, run: str, task: Prepared, *, observe: tuple[str, ...] | None = None) -> Assessment:
+    async def execute(
+        self, run: str, task: Prepared, *, observe: tuple[str, ...] | None = None, pins: Mapping[str, str] | None = None
+    ) -> Assessment:
         """A selected follow-up is observation only, even when the executor has write transitions."""
-        if task.stamp != task._approved_stamp:
-            raise rejected("PREPARED_TASK_CHANGED")
+        task.require_approved()
         if task.gaps and observe is None:
             return Assessment(design=task.design, gaps=task.gaps, result=None)
-        select_cases(task.feature, task.design, task.inventory, observe)
+        select_cases(task.feature, task.design, task.inventory, observe, pins=pins)
         fresh = await self.snapshot(task.feature.key)
         if fresh.ref != task.feature.ref:
             raise rejected("SOURCE_MOVED")
@@ -76,11 +82,13 @@ class FeatureAgent:
         async with self.execution(current) as executor:
             if executor.inventory != current.inventory:
                 raise rejected("INVENTORY_MOVED")
-            if observe is None:
+            if pins is not None:
+                result = await executor.run(run, fresh, current.design, observe=observe, pins=pins)
+            elif observe is None:
                 result = await executor.run(run, fresh, current.design)
             else:
                 result = await executor.run(run, fresh, current.design, observe=observe)
         return Assessment(design=task.design, gaps=current.gaps, result=result)
 
-    async def run(self, key: str, run: str) -> Assessment:
-        return await self.execute(run, await self.inspect(key))
+    async def run(self, key: str, run: str, *, pins: Mapping[str, str] | None = None) -> Assessment:
+        return await self.execute(run, await self.inspect(key), pins=pins)
