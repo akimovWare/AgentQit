@@ -115,13 +115,14 @@ class State:
     position: int
     active: Stage | None
     observations: Mapping[str, Observation]
+    verified: Mapping[str, int]
     latest: Mapping[Stage, StageEvent]
     resumed: Mapping[Stage, int]
     facts_only: frozenset[Stage]
 
     @cached_property
     def progress(self) -> Progress:
-        return _coverage(self.work, self.observations.values(), self.latest, self.resumed)
+        return _coverage(self.work, self.observations.values(), self.verified, self.latest, self.resumed)
 
     @property
     def statuses(self) -> dict[Stage, str]:
@@ -147,11 +148,14 @@ class State:
         if self.active == "explore" and self.work.pending_actions and not self._new_question:
             return Step(stage="explore", reason="Await the exploratory observations")
         current = self.latest.get(self.active)
-        if current and current.status == "reopened":
+        # A return needs a verification later than the accepted decision.
+        if (
+            current
+            and current.status == "reopened"
+            and (current.stage != "execute" or self.verified.get(current.check, 0) <= current.order)
+        ):
             return current.step()
-        if current and current.status == "active" and current.stage == step.stage and current.check:
-            if current.check not in step.targets:
-                return Step(stage=current.stage, reason="Select a current target")
+        if current and current.status == "active" and current.stage == step.stage and current.check in step.targets:
             return current.step()
         if step.stage == "audit":
             if self.work.has_plan and not self.progress.explored and (self.work.blocked or self.work.inapplicable):
@@ -409,7 +413,8 @@ class State:
         step = state.next()
         rejected_selection = any(r.proposal.action == "select" for r in decisions.rejected)
         if rejected_selection and not any(e.status == "active" for e in events) and step.targets:
-            step = Step(stage=step.stage, reason="Selection refused")
+            refused = Step(stage=step.stage, reason="Selection refused")
+            return Turn(events=events, next=refused, review_required=False)
         ready = finish and not (self.work.pending_actions or self.work.unread_changes or state.progress.questions)
         unverified = (
             not self.work.has_plan
@@ -494,6 +499,7 @@ def _fold(events, revision: str, budget: int, work: Work, previous: State | None
     position = previous.position if previous else 0
     turn = work.turn if previous else 0
     observations = previous.observations if previous else {}
+    verified = {}
     seen = set()
     for event in events:
         if (
@@ -514,6 +520,10 @@ def _fold(events, revision: str, budget: int, work: Work, previous: State | None
             seen.add(event.ref)
             if event.revision == revision:
                 observations[event.ref] = event
+                if event.eligible and event.role == "verification":
+                    verified.update(
+                        (key, event.order) for key in event.verifies or (event.check,) if key not in work.blocked
+                    )
         elif event.revision == revision:
             if event.status == "facts_only":
                 facts_only.add(event.stage)
@@ -533,6 +543,7 @@ def _fold(events, revision: str, budget: int, work: Work, previous: State | None
         position,
         active,
         previous.observations if previous else MappingProxyType(observations),
+        previous.verified if previous else MappingProxyType(verified),
         MappingProxyType(latest),
         MappingProxyType(resumed),
         frozenset(facts_only),
@@ -540,19 +551,15 @@ def _fold(events, revision: str, budget: int, work: Work, previous: State | None
 
 
 def _coverage(
-    work: Work, observations: Iterable[Observation], latest: Mapping[Stage, StageEvent], resumed: Mapping[Stage, int]
+    work: Work,
+    observations: Iterable[Observation],
+    verified: Mapping[str, int],
+    latest: Mapping[Stage, StageEvent],
+    resumed: Mapping[Stage, int],
 ) -> Progress:
     questions = [o for o in observations if o.eligible and o.kind == "question"]
     if work.unread_changes or not work.sources_ready:
         return Progress(sources=work.unread_changes, questions=bool(questions))
-    verified = {
-        target: o.order
-        for o in observations
-        if o.eligible and o.role == "verification"
-        for target in o.verifies or (o.check,)
-    }
-    for check in work.blocked:
-        verified.pop(check, None)
     missing = tuple(check for check in work.required if check not in verified)
     uncovered = tuple(k for k in work.design_gaps if k not in work.blocked)
     unbound = work.has_plan and not work.inapplicable and not (work.design_ready or work.design_gaps or work.blocked)

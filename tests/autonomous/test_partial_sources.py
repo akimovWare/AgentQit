@@ -17,7 +17,7 @@ from qa_autonomous.feature.runner import Executor
 from qa_autonomous.feature.workflow import Proposal, Review, Workflow
 from qa_autonomous.sdk.design import Feature, Gap, Scenario, Value
 from qa_autonomous.sdk.messages import digest, utc_now
-from qa_autonomous.sdk.stages import StageEvent, Work, project
+from qa_autonomous.sdk.stages import Observation, StageEvent, Work, project
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.evidence import EvidenceScope, RunStore
 
@@ -697,3 +697,58 @@ async def test_selected_turn_and_workflow_issue_one_identical_synthetic_read(loc
     updated = await observe(agent, host, task, audit, step.targets)
     assert len(updated.facts) == len(host.store.records()) == 1
     assert updated.facts[0].check == checks[index]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("revisit", [False, True])
+async def test_selected_execution_expires_when_its_own_receipt_arrives(local, revisit):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot(available=True))
+    task = await agent.inspect("tickets")
+    audit = plan(task, PINS | {"b": "r4"})
+    a, b = audit.next(utc_now()).targets
+    work = Work(turn=2, sources_ready=True, criteria_ready=True, design_ready=True, required=(a, b))
+    journal = []
+
+    def replay():
+        saved = (type(e).model_validate_json(e.model_dump_json()) for e in journal)
+        return project(saved, revision=audit.revision, budget=3, work=work)
+
+    if revisit:
+        journal.append(replay().start())
+        journal.append(
+            Observation(kind="fact", ref="detail", check=a, revision=audit.revision, order=2, turn=2, eligible=True)
+        )
+    first = (
+        Proposal(stage="execute", check=a, action="revisit", ref="detail")
+        if revisit
+        else Proposal(stage="execute", check=a)
+    )
+    state = replay()
+    turn = state.advance(state.propose(first))
+    journal.extend(turn.events)
+    assert replay().next().targets == turn.next.targets == (a,)
+    observed = await observe(agent, host, task, audit, turn.next.targets)
+    assert len(host.store.records()) == 1
+    work = work.model_copy(update={"turn": 3})
+    journal.append(
+        Observation(
+            kind="fact",
+            role="verification",
+            ref=observed.facts[0].refs[0],
+            check=a,
+            revision=audit.revision,
+            order=len(journal) + 1,
+            turn=3,
+            eligible=True,
+        )
+    )
+    resumed = replay()
+    assert resumed.next().targets == (b,)
+    refused = resumed.propose(Proposal(stage="execute", check=a))
+    assert not refused.accepted and not resumed.advance(refused).next.targets
+    second = resumed.advance(resumed.propose(Proposal(stage="execute", check=b)))
+    assert second.next.targets == (b,)
+    done = await observe(agent, host, task, observed, second.next.targets)
+    assert [row.check for row in done.facts] == [a, b]
+    assert len(host.store.records()) == 2

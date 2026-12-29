@@ -66,7 +66,8 @@ assert not turn.review_required
 | [Turn tests](../tests/autonomous/test_stages.py) and [execution tests](../tests/autonomous/test_partial_sources.py) | Replay decisions and verify that one selected target produces one synthetic receipt. |
 
 An accepted selection stays scoped to the requested check after a restart.
-A refusal grants no read. A new exploratory finding can bring an open
+Once its verification arrives, the next pending check becomes selectable.
+A return needs a receipt after the accepted decision. A refusal grants no read. A new exploratory finding can bring an open
 question in the same scope back to execution. Keep its original position.
 Unavailable material with no pending read yields `needs_decision`.
 A design gap can coexist with a verified observation. Preserve the
