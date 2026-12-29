@@ -85,6 +85,7 @@ nonnegative integers.
 | `Work(turn=0, active=None)` | Current turn and optional known stage. The journal supplies stage entries, returns, outcomes and boundaries. |
 | `sources_ready=False`, `criteria_ready=False`, `has_plan=True`, `design_ready=False` | Verified material. Use `has_plan=False` for a task without a plan. Unread changes keep sources open while confirmed criteria and design can stand. Open execution questions do not erase verified planning material. |
 | `unread_changes=()`, `design_gaps=()`, `required=()`, `blocked=()`, `pending_actions=()` | Tuples of change, gap, check, blocked check and action IDs. A blocked check belongs to `required`. It remains unverified and has no available action. For `required=("A", "B"), blocked=("B",)` only A is actionable. |
+| `visible_refs=None` | References disclosed to this planner. Use a tuple of IDs to limit return proposals or `()` to hide every basis. The complete journal still determines verification and review. |
 | `no_target=False`, `audit_ready=False` | A verified absence of a testable goal and the result of host review. Missing materials and an empty plan cannot establish absence. |
 | `Observation(kind, ref, check, revision, order, eligible, turn, role="context", stage=None, verifies=())` | A typed extension of `sdk.basis.Basis`. Supply the original position, turn, scope, provenance and current eligibility. |
 | `StageEvent(stage, status, revision, order, turn, reason, check=None, ref=None)` | An accepted decision. Status is `active`, `completed`, `skipped`, `reopened`, `resumed`, `needs_decision` or `facts_only`. Completion can cite a receipt. |
@@ -152,8 +153,12 @@ A renewed exploration skip still requires fresh review.
 ## Trust boundary
 
 Pass all references, including those outside the model's current window.
-Mark unavailable references ineligible while preserving their original
-revision, scope, order and turn. The SDK rejects a missing revision,
+Keep verified readings eligible even when hidden from the planner. Use
+`Work(visible_refs=("visible-receipt",))` to limit the disclosed references.
+Mark stale or withdrawn evidence ineligible while preserving its original
+revision, scope, order and turn. A return to execution requires a named
+check. A review of unavailable materials records a limitation that remains
+visible on the report. The SDK rejects a missing revision,
 disordered events, duplicate receipts, an unknown cited reference or a
 return without an earlier boundary for that stage. A projection cannot
 detect an omitted suffix. The host verifies completeness and atomically

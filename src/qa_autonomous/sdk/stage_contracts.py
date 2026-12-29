@@ -61,6 +61,8 @@ class StageEvent(UniqueJSON, Message):
             raise ValueError("Only audit and report summaries can be omitted")
         if not self.reason.strip() or (self.status == "reopened" and self.ref is None):
             raise ValueError("Explain each decision and cite a basis for a return")
+        if self.stage == "execute" and self.status == "reopened" and self.check is None:
+            raise ValueError("A repeat execution requires a named check")
         if self.ref and self.status not in {"reopened", "completed"}:
             raise ValueError("Only a return or completion can cite a reference")
         return self
@@ -100,6 +102,7 @@ class Work(UniqueJSON, Message):
     audit_ready: bool = False
     no_target: bool = False
     pending_actions: tuple[Id, ...] = ()
+    visible_refs: tuple[Id, ...] | None = None
 
     @model_validator(mode="after")
     def obligations(self) -> Self:

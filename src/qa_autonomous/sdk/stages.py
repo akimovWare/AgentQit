@@ -94,6 +94,8 @@ def select(proposal: Proposal, step: Step, *, visited: bool, bases: Iterable[str
         raise rejected("HOST_DECISION_REQUIRED")
     if proposal.action not in {"select", "revisit"}:
         raise rejected("STEP_NOT_AVAILABLE")
+    if stage == "execute" and check is None and (ref or proposal.action == "revisit"):
+        raise rejected("EXECUTION_TARGET_REQUIRED")
     if ref is not None and ref not in bases:
         raise rejected("FRESH_BASIS_REQUIRED")
     if not ref and (proposal.action == "revisit" or (stage == "explore" and visited)):
@@ -134,16 +136,28 @@ class State:
 
     def bases(self, stage: Stage, check: str | None) -> tuple[str, ...]:
         boundary = self.latest.get(stage)
-        if not boundary:
+        if not boundary or (stage == "execute" and check is None):
             return ()
-        available = (o for o in self.observations.values() if o.kind != "question" or o.turn < self.work.turn)
+        refs = self.observations.keys()
+        if self.work.visible_refs is not None:
+            refs = refs & self.work.visible_refs
+        visible = (self.observations[key] for key in refs)
+        available = (o for o in visible if o.kind != "question" or o.turn < self.work.turn)
         return fresh_bases(available, check=check, revision=self.revision, after=boundary.order)
 
     def next(self) -> Step:
         if not self.budget:
             return Step(stage="report", reason="BUDGET_EXHAUSTED")
         step = self.progress.next()
+        audit = self.latest.get("audit")
+        reviewed = (
+            self.work.audit_ready
+            and audit
+            and all(e.order <= audit.order for e in self.latest.values() if e.stage != "report")
+        )
         if step.stage == "sources":
+            if reviewed and audit.status == "needs_decision" and not self.work.unread_changes:
+                return Step(stage="report", reason=audit.reason)
             return step
         if self.active == "explore" and self.work.pending_actions and not self._new_question:
             return Step(stage="explore", reason="Await the exploratory observations")
@@ -160,15 +174,9 @@ class State:
             if self.work.has_plan and not self.progress.explored and (self.work.blocked or self.work.inapplicable):
                 return Step(stage="explore", reason="Record an exploration outcome or its limitation")
             review = self.progress.next(review=True)
-            audit = self.latest.get("audit")
             if review.stage != "report":
                 return review
-            if (
-                self.work.audit_ready
-                and audit
-                and audit.status == "completed"
-                and all(e.order <= audit.order for e in self.latest.values() if e.stage != "report")
-            ):
+            if reviewed and audit.status == "completed":
                 if self.work.inapplicable:
                     return Step(stage="report", reason="No applicable test target")
                 if self.work.blocked or self.work.design_gaps or "needs_decision" in self.statuses.values():
@@ -217,6 +225,8 @@ class State:
         if stage == "report":
             if self.next().stage != "report":
                 raise rejected("OPEN_OBLIGATIONS")
+        elif stage == "audit" and work.audit_ready and not work.sources_ready and not work.unread_changes:
+            return self._event(stage, "needs_decision", f"Materials unavailable. {reason}"[:500])
         elif self.progress.sources is not None and (
             stage not in {"criteria", "design"} or not self._ready(stage) or (stage == "design" and not work.required)
         ):

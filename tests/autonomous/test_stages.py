@@ -671,3 +671,45 @@ def test_last_response_preserves_a_current_exploration_and_does_not_close_missin
     assert final.review_required and [e.stage for e in final.events] == ["audit"]
     missing = view(active="execute", budget=0)
     assert not missing.advance(missing.decide(()), finish=True, classify=True).review_required
+
+
+def test_planner_visibility_cannot_withdraw_or_grant_verified_coverage():
+    receipt = READ.model_copy(update={"verifies": ("A", "B")})
+    options = dict(required=("A", "B"), active="execute")
+    hidden = view(DESIGN, receipt, visible_refs=(), **options)
+    assert hidden.progress.passed == ("A", "B") and hidden.next().stage == "explore"
+    assert not hidden.bases("design", "A")
+    request = RETURN.model_copy(update={"ref": "f"})
+    assert hidden.propose(request).rejected[0].reason == "FRESH_BASIS_REQUIRED"
+    assert hidden.finish("Both verified", ref="f").ref == "f"
+    visible = view(DESIGN, receipt, visible_refs=("f",), **options)
+    assert visible.bases("design", "A") == ("f",) and not visible.bases("design", "B")
+    stale = view(DESIGN, receipt.model_copy(update={"eligible": False}), visible_refs=("f",), **options)
+    assert stale.next().targets == ("A", "B") and not stale.bases("design", "A")
+
+
+def test_a_stage_wide_basis_cannot_authorize_an_unnamed_execution_return():
+    execution = DESIGN.model_copy(update={"stage": "execute"})
+    general = READ.model_copy(update={"check": None, "role": "context"})
+    state = view(execution, general, required=("A", "B"))
+    for action in ("revisit", "select"):
+        denied = state.propose(Proposal(stage="execute", check=None, ref="f", action=action))
+        assert not denied.events and not denied.accepted
+        assert denied.rejected[0].reason == "EXECUTION_TARGET_REQUIRED"
+    with pytest.raises(ValidationError):
+        StageEvent(stage="execute", status="reopened", revision="v1", order=3, turn=3, reason="Repeat", ref="f")
+
+
+def test_review_with_unavailable_material_preserves_the_limitation_for_reporting():
+    first = view(active="sources", sources_ready=False, turn=1)
+    gap = first.plan().events[0]
+    review = StageEvent(stage="audit", status="active", revision="v1", order=2, turn=2, reason="Review the gap")
+    pending = view(gap, review, active="audit", sources_ready=False)
+    with pytest.raises(RuntimeFailure):
+        pending.finish("Not reviewed")
+    state = view(gap, review, active="audit", sources_ready=False, audit_ready=True)
+    outcome = state.finish("Reviewed the available evidence")
+    assert outcome.status == "needs_decision" and "unavailable" in outcome.reason.lower()
+    saved = StageEvent.model_validate_json(outcome.model_dump_json())
+    report = view(gap, review, saved, active=None, sources_ready=False, audit_ready=True)
+    assert report.next().stage == "report" and report.next().reason == outcome.reason
