@@ -271,7 +271,9 @@ class HttpOperationHandler:
             params=params,
             mutating=plan.definition.mutating,
         )
-        response = await self._send(request, auth_context, plan.service.auth_ref)
+        response = await self._send(
+            request, auth_context, plan.service.auth_ref, retry_unauthorized=plan.service.retry_unauthorized
+        )
         response = response.model_copy(
             update={
                 "headers": self._public_response_headers(response.headers),
@@ -393,7 +395,9 @@ class HttpOperationHandler:
             max_response_bytes=plan.config.max_response_bytes,
         )
 
-    async def _send(self, request: HttpRequest, context: AuthContext, auth_ref: str | None):
+    async def _send(
+        self, request: HttpRequest, context: AuthContext, auth_ref: str | None, *, retry_unauthorized: bool = True
+    ):
         if auth_ref is None:
             return await self._http.send(request, context.execution)
         provider = self._auth_providers[auth_ref]
@@ -407,7 +411,7 @@ class HttpOperationHandler:
             return response
         await provider.invalidate(context)
         has_idempotency_key = any(name.lower() == "idempotency-key" for name in request.headers)
-        retry_allowed = not context.mutating or has_idempotency_key
+        retry_allowed = retry_unauthorized and (not context.mutating or has_idempotency_key)
         if not retry_allowed:
             return response
         authorized = await provider.authorize(request, context)

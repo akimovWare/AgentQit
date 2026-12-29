@@ -28,3 +28,4 @@ playwright/.auth/
 
 # Local acceptance reports are retained for review, not published.
 /docs/products/*/reports/20*/
+/docs/tech-task/

@@ -1,0 +1,1 @@
+{"schema":"qa.provider/v1","provider":"meadow","role":"model","version":"1.0.0","transport":"python","capabilities":["decide"]}

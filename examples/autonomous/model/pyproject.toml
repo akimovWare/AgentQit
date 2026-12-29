@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "meadow-observer"
+version = "1.0.0"
+description = "Deterministic example of a host-selected decision provider"
+requires-python = ">=3.12"
+dependencies = [
+    "agentqit==0.2.0",
+]
+
+[project.entry-points."qa_autonomous.providers"]
+meadow = "meadow_observer:create"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/meadow_observer", "src/qa_autonomous_providers"]

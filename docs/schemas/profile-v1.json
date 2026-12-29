@@ -115,6 +115,11 @@
           "title": "Baseurl",
           "type": "string"
         },
+        "retryUnauthorized": {
+          "default": true,
+          "title": "Retryunauthorized",
+          "type": "boolean"
+        },
         "tlsRef": {
           "anyOf": [
             {

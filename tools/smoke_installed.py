@@ -124,12 +124,16 @@ def ci_transport_checks() -> dict:
 
 
 async def verify(output: Path, *, with_example: bool, browser: bool) -> dict:
+    import qa_autonomous
     import qa_cli
     import qa_mcp
     import qa_runtime
     from qa_runtime import api
 
-    origins = {module.__name__: str(Path(module.__file__).resolve()) for module in [qa_runtime, api, qa_cli, qa_mcp]}
+    origins = {
+        module.__name__: str(Path(module.__file__).resolve())
+        for module in [qa_runtime, api, qa_cli, qa_mcp, qa_autonomous]
+    }
     assert all(Path(value).is_relative_to(Path(sys.prefix).resolve()) for value in origins.values())
     output.mkdir(parents=True, exist_ok=False)
     summary = {"installed_origins": origins, "source_fallback": False}

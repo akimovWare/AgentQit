@@ -1,0 +1,21 @@
+{
+  "schema": "qa.feature/v1",
+  "key": "GARDEN-17",
+  "title": "Offer an evening tour to pass holders with three credits",
+  "revision": "release-17",
+  "sources": [
+    {"ref":"ac1","kind":"requirement","revision":"r4","excerpt":"An evening tour is available exactly when a visitor has a pass and at least three remaining credits."},
+    {"ref":"mr1","kind":"change","revision":"b17","excerpt":"The evening tour gate now compares the credit balance with three instead of five. The pass gate is unchanged."},
+    {"ref":"prior1","kind":"existing","revision":"release-16","excerpt":"Check the lower limit with a pass."}
+  ],
+  "objectives": [
+    {"name":"evening","capability":"availability","source":"ac1",
+     "factors":[
+       {"name":"credits","location":"state","levels":[2,3,4],"boundary":3},
+       {"name":"passes","location":"state","levels":[0,1]}
+     ]}
+  ],
+  "previous": [
+    {"ref":"prior1","revision":"release-16","vector":{"objective":"evening","values":[{"name":"credits","value":3},{"name":"passes","value":1}]}}
+  ]
+}

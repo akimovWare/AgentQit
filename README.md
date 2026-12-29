@@ -13,6 +13,24 @@ facts that show what happened beyond the UI.
 Works with your existing coding agent through CLI or local MCP. Python 3.12,
 3.13, and 3.14; macOS and Linux. MIT licensed.
 
+## Try the autonomous QA cycle from source
+
+The [ticket counter example](examples/autonomous/feature_cycle.py) and
+[`qa auto` commands](docs/autonomous.md) are available in this checkout.
+The [PyPI 0.2.0 release](https://pypi.org/project/agentqit/0.2.0/) does not include them.
+From the repository root, run the example with [uv](https://docs.astral.sh/uv/).
+It records synthetic seat previews in a local AgentQit journal. No model or credentials are needed.
+
+```sh
+uv run --frozen python examples/autonomous/feature_cycle.py
+```
+
+Expect `FAIL  2/2 mandatory checked` in the terminal report. Both checks pass
+at first. Exploration exposes a stale preview after a seat is released. The
+cycle revisits only that check, and two fresh readings confirm the defect.
+The temporary journal is removed on exit. See the [steps and JSON report](docs/feature-audit.md)
+and the [cycle tests](tests/autonomous/test_audit_inputs.py).
+
 ## Why AgentQit
 
 - **Load project knowledge on demand.** The agent searches your operation catalog

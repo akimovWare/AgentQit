@@ -17,6 +17,8 @@ FORBIDDEN_SUFFIXES = {".pyc", ".pyo", ".jks", ".key", ".pem", ".crt"}
 def validate_paths(names: list[str]) -> None:
     for name in names:
         path = PurePosixPath(name)
+        if "tech-task" in path.parts:
+            raise ValueError("Private working documents in archive")
         if path.is_absolute() or ".." in path.parts or FORBIDDEN_PARTS.intersection(path.parts):
             raise ValueError(f"Unexpected archive member: {name}")
         if any(
@@ -38,7 +40,7 @@ def verify(directory: Path, source: Path) -> dict:
         names = wheel.namelist()
         validate_paths(names)
         packages = {name.split("/", 1)[0] for name in names if ".dist-info" not in name}
-        if packages != {"qa_runtime", "qa_cli", "qa_mcp"}:
+        if packages != {"qa_runtime", "qa_cli", "qa_mcp", "qa_autonomous"}:
             raise ValueError(f"Unexpected runtime packages: {packages}")
         metadata_name = next(name for name in names if name.endswith(".dist-info/METADATA"))
         metadata = email.message_from_bytes(wheel.read(metadata_name))
