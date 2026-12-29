@@ -128,6 +128,11 @@ class Report(Message):
                 if t.expectation and t.expectation != e.expected:
                     detail += f" oracle={e.expected}"
                 detail += f" observed={e.actual} [{', '.join(e.refs)}]"
+            if row.reason == "UNMET_DEPENDENCY" and t.prerequisites:
+                if e and e.verdict == "FAIL":
+                    detail += f"  Historical FAIL at {e.observed_at} ({e.reason})."
+                detail += f"  Requires a current pass for {', '.join(t.prerequisites)}"
+                detail += " at or before this observation." if e else " before observation."
             if row.redundant:
                 detail += f"  Additional matches: {len(row.redundant)}"
             lines.append(detail)
@@ -445,12 +450,16 @@ class Audit(Message):
         if step := self._grounding() or self._planning():
             return step
         rows = self._coverage(now)
-        # Only the probe offered as exploration can leave an additional risk open.
+        # Coverage can select an earlier dispute than the last reading used for exploration.
+        probe = next((f for f in reversed(self.facts) if self._explored(f.refs[0])), None)
         gaps = [
             r.target.check
             for r in rows
             if r.verdict == "INCONCLUSIVE"
-            and (r.target.mandatory or (r.evidence and self._explored(r.evidence.refs[0])))
+            and (
+                r.target.mandatory
+                or (probe and probe.check == r.target.check and r.evidence and probe.scope == r.evidence.scope)
+            )
         ]
         gaps.extend(g.ref for g in self.gaps)
         if gaps:

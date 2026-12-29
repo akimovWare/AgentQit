@@ -119,9 +119,13 @@ The experimental Python method `skip_exploration(reason, now)` now requires
 the host's current UTC timestamp. It raises `EXPLORATION_NOT_READY` unless
 review offers exploration with a current pass for every mandatory check and
 no open questions or gaps. A confirmed mandatory failure prevents a skip
-even when another check passed. A recorded inconclusive probe remains open. New evidence or a reopened question invalidates
-a previous skip. After an accepted skip, call `next(now)` and perform the
-audit. With incomplete coverage, explore using a fresh verified reading or
+even when another check passed. Review follows the explored check and its
+evidence scope. An earlier unresolved conflict on that check stays open
+even if a repeat uses a new journal reference or returns a match.
+An unrelated optional reading does not become a mandatory check.
+New evidence or a reopened question invalidates a previous skip.
+After an accepted skip, call `next(now)` and perform the audit.
+With incomplete coverage, explore using a fresh verified reading or
 stop with a reason such as `report(now, stop="NEEDS_DECISION")`.
 
 If verified inputs yield no criteria, report the host's explanation in
@@ -154,6 +158,14 @@ dependents. It preserves conflicting readings and confirmed failures.
 A new prerequisite pass cannot validate an older dependent failure
 retroactively. Coverage stays inconclusive while that contradiction is
 current, even if a later read matches the expectation.
+
+For example, A passes at 10 seconds and its dependent B fails at 11 seconds.
+Immediately after A is challenged at 12 seconds, only A is ready to repeat.
+B retains its historical failure and both journal references. Its current
+coverage is `INCONCLUSIVE` with `UNMET_DEPENDENCY` because the earlier
+prerequisite pass was withdrawn. The report shows both the recorded
+outcome and the current prerequisite requirement. A new pass at 13 seconds
+cannot establish the prerequisite at 11 seconds.
 
 If the challenge withdraws the evidence used for exploration, the host
 must explore again or request an eligible skip. The optional probe stays

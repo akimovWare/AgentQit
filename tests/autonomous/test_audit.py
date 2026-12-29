@@ -477,11 +477,14 @@ def test_mixed_mandatory_failure_and_pass_cannot_skip_exploration():
     assert explored.report(NOW).verdict == "FAIL"
 
 
-def test_inconclusive_adjacent_observation_cannot_close_a_passing_feature():
+@pytest.mark.parametrize("prior", [False, True])
+def test_inconclusive_adjacent_observation_cannot_close_a_passing_feature(prior):
     optional = TARGETS[1].model_copy(update={"mandatory": False})
     plan = PLAN.model_copy(update={"targets": (TARGETS[0], optional)})
     ready = plan.record(evidence("one", "first"))
     conflict = evidence("two", "risk", "INCONCLUSIVE", scope=plan.scope("two"))
+    if prior:
+        ready = ready.record(conflict.model_copy(update={"refs": ("prior",), "observed_at": EARLY}))
     checked = ready.explore("Does the other channel agree?", conflict, NOW)
     assert checked.next(NOW).stage == "audit"
     assert checked.review(NOW).targets == ("two",)
@@ -501,7 +504,14 @@ def test_challenging_a_prerequisite_does_not_erase_a_dependent_failure():
     assert original.report(at).verdict == "FAIL"
     challenged = original.challenge("one", "first", "The setup reader used an outdated replica.", at)
     assert challenged.retired == ("first",)
-    assert challenged.report(at).checks[1].evidence == failed
+    pending = challenged.report(at)
+    assert pending.verdict == "INCONCLUSIVE" and challenged.next(at).targets == ("one",)
+    assert pending.checks[1].evidence == failed and pending.checks[1].reason == "UNMET_DEPENDENCY"
+    assert pending.history == original.facts
+    assert "Historical FAIL" in pending.text() and "[bad, repeat]" in pending.text()
+    assert "Requires a current pass for one" in pending.text()
+    with pytest.raises(RuntimeFailure):
+        challenged.skip_exploration("No additional risk", at)
     for audit in (original, challenged):
         ready = audit.record(evidence("one", "new", observed_at="2026-03-16T00:00:13Z"))
         later = "2026-03-16T00:00:14Z"
@@ -535,3 +545,25 @@ def test_an_unrelated_optional_observation_does_not_override_a_completed_investi
     checked = plan.record(evidence("one", "first")).explore("Can the seat change?", evidence("one", "probe"), NOW)
     unrelated = evidence("two", "other", "INCONCLUSIVE", scope=plan.scope("two"))
     assert checked.record(unrelated).report(NOW).verdict == "PASS"
+
+
+@pytest.mark.parametrize("verdict", ["INCONCLUSIVE", "PASS"])
+def test_repeat_probe_keeps_the_open_dispute_on_its_own_check(verdict):
+    other = TARGETS[1].model_copy(update={"check": "other", "mandatory": False})
+    probe = TARGETS[1].model_copy(update={"mandatory": False})
+    plan = PLAN.model_copy(update={"targets": (TARGETS[0], probe, other)})
+    ready = plan.record(evidence("one", "first"))
+    unrelated = evidence("other", "independent", "INCONCLUSIVE", scope=plan.scope("other"))
+    ready = ready.record(unrelated)
+    conflict = evidence("two", "prior", "INCONCLUSIVE", scope=plan.scope("two"), observed_at=EARLY)
+    first = ready.explore("Can another reader reserve the seat?", conflict, NOW)
+    repeat = evidence("two", "second-reader", verdict, scope=plan.scope("two"))
+    checked = first.explore("Does a third reader agree?", repeat, NOW)
+    report = Audit.model_validate_json(checked.model_dump_json()).report(NOW)
+    assert report.verdict == "INCONCLUSIVE" and report.next.stage == "design"
+    assert report.next.targets == ("two",)
+    assert report.checks[1].evidence == conflict and report.history[-1] == repeat
+    assert report.checks[0] == ready.report(NOW).checks[0]
+    assert report.checks[2] == ready.report(NOW).checks[2]
+    independent = ready.explore("Does the primary reader agree?", evidence("one", "separate"), NOW)
+    assert independent.report(NOW).verdict == "PASS"
