@@ -363,6 +363,18 @@ class Audit(Message):
             raise rejected("EXPLORATION_NOT_READY")
         return self.model_copy(update={"exploration": f"Skipped: {reason}"})
 
+    def _check_probe(self, check: str | None, rows: tuple[Coverage, ...]) -> str | None:
+        pending = self._unresolved_probe(rows)
+        if pending is not None and pending != check:
+            raise rejected("UNRESOLVED_EXPLORATION")
+        return pending
+
+    def reopen_exploration(self, check: str | None, now: Stamp) -> Self:
+        """A new proposal cannot withdraw the evidence for an unresolved probe."""
+        if not self.exploration or self._check_probe(check, self._coverage(now)):
+            return self
+        return self.model_copy(update={"exploration": None})
+
     def explore(self, question: str, fact: Evidence, now: Stamp) -> Self:
         if not question.strip() or len(question) > 400:
             raise rejected("QUESTION_REQUIRED")
@@ -370,9 +382,7 @@ class Audit(Message):
         if updated is self or not fact.observed_at <= now < fact.valid_until or not fact.substantive:
             return self
         rows = self._coverage(now)
-        pending = self._unresolved_probe(rows)
-        if pending is not None and pending != fact.check:
-            raise rejected("UNRESOLVED_EXPLORATION")
+        self._check_probe(fact.check, rows)
         if not any(row.verdict == "PASS" for row in rows):
             raise rejected("EXPLORATION_REQUIRES_OBSERVATION")
         return updated.model_copy(update={"exploration": f"{question} [{fact.refs[0]}]"})

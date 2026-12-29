@@ -36,7 +36,8 @@ The following example assumes a complete design with two observations,
 a justified skip and an authenticated context event from the same run.
 
 ```python
-from qa_autonomous.feature.workflow import Basis, Proposal, Workflow
+from qa_autonomous.sdk.basis import Basis
+from qa_autonomous.feature.workflow import Proposal, Workflow
 
 flow = Workflow(audit=skipped, budget=8, independent=True)
 event = Basis(kind="fact", ref="F", check=None, revision=skipped.revision,
@@ -66,10 +67,14 @@ only the underlying audit loses the decision positions and review policy.
 
 ## Choose a fresh basis
 
-The selector is also useful with an existing host journal.
+For an existing host journal, import the selector directly from the SDK.
+It requires no feature workflow, adapter or model. The same names remain
+available from `qa_autonomous.feature.workflow`.
 
 ```python
-from qa_autonomous.feature.workflow import fresh_bases, fresh_basis
+from qa_autonomous.sdk.basis import Basis, fresh_bases, fresh_basis
+
+event = Basis(kind="fact", ref="F", check=None, revision="v1", order=3, eligible=True)
 
 selection = dict(check=None, revision=event.revision, after=2)
 assert fresh_basis("F", (event,), **selection)
@@ -105,6 +110,12 @@ the applicable check. Another question or an inconclusive reading leaves
 the risk open. The host determines whether an observation addresses a
 general question.
 
+An unresolved optional probe stays attached to its check. A proposal to
+revisit design or exploration cannot switch to another check and erase
+that dispute. A fresh confirmed failure can answer a reproduction question
+even when coverage retains the first failure. Both records remain in
+history and the mandatory failure still determines the verdict.
+
 ## Require a second opinion
 
 Set `independent=True` at creation to withhold completion before any call.
@@ -131,8 +142,10 @@ follow the graph and review again. Independent checks keep their evidence.
 A direct objection to an optional check also requires a fresh observation
 before independent sign-off. Its target stays optional in the original audit.
 Timeout, unavailable or stale answers leave `REVIEW_INCOMPLETE` and
-`INCONCLUSIVE`. A confirmed mandatory failure retains `FAIL`. Approval
-cannot change coverage or authorize execution.
+`INCONCLUSIVE`. A confirmed mandatory failure retains `FAIL`. The host checks a monotonic deadline even if the
+reviewer blocks the event loop or suppresses cancellation. Late answers
+cannot approve a report. A blocking callback can still delay return.
+Approval cannot change coverage or authorize execution.
 
 Use the workflow report for completion. Authenticate the reviewer and
 serialize updates per run. Discard a response if another writer superseded

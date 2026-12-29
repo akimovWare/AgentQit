@@ -497,3 +497,33 @@ async def test_partial_sources_demo_uses_one_record_per_counter(tmp_path, monkey
     assert complete.verdict == "PASS" and complete.history[:1] == partial.history
     assert len(complete.history) == len(RunStore(tmp_path).records()) == 2
     assert [r.target.subject for r in complete.checks] == ["seat-0", "seat-1"]
+
+
+@pytest.mark.anyio
+async def test_two_fresh_counter_failures_close_a_reproduction_question(local):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot(available=True))
+    host.reproduce = True
+    task = await agent.inspect("tickets")
+    pins = PINS | {"b": "r4"}
+    initial = plan(task, pins)
+    a, b = initial.next(utc_now()).targets
+    first = await observe(agent, host, task, initial, (a,))
+
+    async def probe(audit, question):
+        host.audit = audit
+        result = (await agent.execute(audit.run, task, observe=(b,), pins=pins)).result
+        assert result.outcomes[0].reason == "CONFIRMED_MISMATCH"
+        return collect(audit, task, result, oracle=host.oracle, verify=host.verify, now=utc_now(), question=question)
+
+    original = await probe(first, "Does the first preview reflect a release?")
+    question = "Does a fresh lease reproduce the defect?"
+    flow = Workflow(audit=original, budget=4, independent=True).discover(b, question, utc_now())
+    (ref,) = flow.bases(b, utc_now())
+    flow, _ = flow.propose(Proposal(stage="explore", check=b, ref=ref), utc_now())
+    repeated = await probe(flow.audit, question)
+    report = flow.update(repeated, utc_now()).report(utc_now())
+    assert report.verdict == "FAIL" and not report.questions
+    assert report.checks[1].evidence == original.facts[1]
+    assert [len(f.refs) for f in report.history] == [1, 2, 2]
+    assert {digest(r.payload()) for r in host.store.records()} == {ref for f in report.history for ref in f.refs}

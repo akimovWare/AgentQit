@@ -1,6 +1,10 @@
 """A proposal selects work. Only a verified observation and the host can close it."""
 
 import asyncio
+import subprocess
+import sys
+import time
+from contextlib import suppress
 from pathlib import Path
 from runpy import run_path
 
@@ -408,3 +412,85 @@ def test_repeated_match_does_not_restore_skip_over_expired_sibling():
     assert (
         updated.report(LATER).verdict == "INCONCLUSIVE" and updated.report(LATER).checks[1].reason == "STALE_EVIDENCE"
     )
+
+
+def test_basis_import_is_independent_of_feature_execution(tmp_path):
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            """
+import sys
+from qa_autonomous.sdk.basis import Basis, fresh_basis, fresh_bases
+event = Basis(kind="fact", ref="f", check=None, revision="v", order=1, eligible=True)
+assert fresh_basis("f", (event,), check=None, revision="v", after=0)
+assert fresh_bases((event,), check=None, revision="v", after=0) == ("f",)
+blocked = ("qa_autonomous.feature", "qa_autonomous.adapters", "qa_autonomous.core",
+           "qa_runtime.adapters", "qa_cli", "qa_mcp", "playwright")
+assert not any(k.startswith(blocked) for k in sys.modules)
+""",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    from qa_autonomous.sdk import basis
+
+    assert (Basis, fresh_basis, fresh_bases) == (basis.Basis, basis.fresh_basis, basis.fresh_bases)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stage", ["explore", "design"])
+async def test_proposal_cannot_replace_a_disputed_optional_probe(stage):
+    optional = PLAN.targets[0].model_copy(update={"mandatory": False})
+    plan = PLAN.model_copy(update={"targets": (optional, PLAN.targets[1])})
+    dispute = fact("A", "dispute", scope=plan.scope("A"), verdict="INCONCLUSIVE")
+    pending = plan.record(fact("B", "b")).explore("Does the preview agree?", dispute, NOW)
+    with pytest.raises(RuntimeFailure) as error:
+        pending.explore(Q, fact("B", "another"), NOW)
+    assert error.value.code == "UNRESOLVED_EXPLORATION"
+    flow = resume(Workflow(audit=pending, independent=True, budget=5).discover("B", Q, NOW))
+    (ref,) = flow.bases("B", NOW, stage=stage)
+    assert denied(flow, Proposal(stage=stage, check="B", ref=ref)) == error.value.code
+    assert (await flow.review(approve, clock=lambda: NOW)).report(NOW).verdict == "INCONCLUSIVE"
+    same = flow.discover("A", "Can the same counter reproduce it?", NOW)
+    (ref,) = same.bases("A", NOW)
+    same, _ = same.propose(proposal(ref), NOW)
+    assert same.audit.exploration == pending.exploration
+    with pytest.raises(RuntimeFailure):
+        same.audit.explore(Q, fact("B", "another"), NOW)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("blocking", [True, False])
+async def test_overdue_reviewer_cannot_approve_even_if_cancellation_is_delayed_or_suppressed(blocking):
+    async def overdue(screen):
+        if blocking:
+            time.sleep(0.008)
+        else:
+            with suppress(asyncio.CancelledError):
+                await asyncio.Event().wait()
+        return await approve(screen)
+
+    failed = PLAN.record(fact("A", "defect", verdict="FAIL")).record(fact("B", "bad", verdict="FAIL"))
+    for audit, expected in ((SKIPPED, "INCONCLUSIVE"), (failed, "FAIL")):
+        result = await Workflow(audit=audit, budget=5).review(overdue, clock=lambda: NOW, timeout=0.001)
+        assert result.approved is None and result.report(NOW).stop == "REVIEW_INCOMPLETE"
+        assert result.report(NOW).verdict == expected
+
+
+@pytest.mark.parametrize("verdict", ["FAIL", "INCONCLUSIVE", "PASS"])
+def test_repeat_failure_answers_the_question_without_replacing_the_first_failure(verdict):
+    defect = fact("A", "defect", verdict="FAIL", actual="free")
+    initial = PLAN.record(fact("B", "b")).explore("Is the seat held?", defect, NOW)
+    flow = Workflow(audit=initial, budget=5).discover("A", Q, NOW)
+    (ref,) = flow.bases("A", NOW)
+    flow, _ = flow.propose(proposal(ref), NOW)
+    expired = fact("A", "expired", verdict="FAIL", actual="free", valid_until=LATER)
+    assert flow.update(flow.audit.explore(Q, expired, NOW), LATER).report(LATER).questions == (Q,)
+    answer = fact("A", "again", verdict=verdict, actual="held" if verdict == "PASS" else "free", observed_at=LATER)
+    updated = resume(flow.update(flow.audit.explore(Q, answer, LATER), LATER))
+    report = updated.report(LATER)
+    assert report.questions == (() if verdict == "FAIL" else (Q,))
+    assert report.verdict == "FAIL" and report.checks[0].evidence == defect
+    assert report.history[-1] == answer

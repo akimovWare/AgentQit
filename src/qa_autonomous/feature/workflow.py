@@ -3,60 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Collection, Iterable
+import math
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Literal, Self
 
 from qa_autonomous.feature.audit import Audit, Evidence, Report, Stage, Step
+from qa_autonomous.sdk.basis import Basis, fresh_bases, fresh_basis
 from qa_autonomous.sdk.design import Fingerprint
-from qa_autonomous.sdk.messages import Count, Id, Message, Positive, Stamp, Text, UniqueJSON, digest, rejected, utc_now
+from qa_autonomous.sdk.messages import Count, Id, Message, Stamp, Text, UniqueJSON, digest, rejected, utc_now
 from qa_runtime.errors import RuntimeFailure
-
-
-class Basis(Message):
-    """A host projection. Order is the original event position, eligibility is current."""
-
-    kind: Literal["fact", "question"]
-    ref: Id
-    check: Id | None
-    revision: Id
-    order: Positive
-    eligible: bool
-
-
-def fresh_bases(
-    events: Iterable[Basis], *, check: str | None, revision: str, after: int | None, used: Collection[str] = ()
-) -> tuple[str, ...]:
-    """Return unambiguous references in event order, strictly after a host decision."""
-    if type(after) is not int or after < 0:
-        return ()
-    positions = {}
-    for event in events:
-        if (
-            event.ref not in positions
-            and event.check == check
-            and event.revision == revision
-            and event.eligible
-            and event.order > after
-            and event.ref not in used
-        ):
-            positions[event.ref] = event.order
-        else:
-            positions[event.ref] = 0
-    return tuple(sorted((ref for ref, order in positions.items() if order), key=positions.__getitem__))
-
-
-def fresh_basis(
-    ref: str,
-    events: Iterable[Basis],
-    *,
-    check: str | None,
-    revision: str,
-    after: int | None,
-    used: Collection[str] = (),
-) -> bool:
-    """Check one reference without indexing the rest of the journal."""
-    matching = (event for event in events if event.ref == ref)
-    return bool(fresh_bases(matching, check=check, revision=revision, after=after, used=used))
 
 
 class Proposal(UniqueJSON, Message):
@@ -229,18 +184,19 @@ class Workflow(Message):
         ):
             audit = audit.skip_exploration(old.exploration.removeprefix("Skipped: "), now)
         questions = list(audit.questions)
-        rows = audit.report(now).checks
+        report = audit.report(now)
+        verdicts = {row.target.check: row.verdict for row in report.checks}
         for item in self.discoveries:
             question = item.question
             if not question or question not in old.questions:
                 continue
+            # Coverage keeps the first confirmed failure. The answer can be a later live witness.
             answered = any(
-                row.evidence
-                and row.evidence in added
-                and row.verdict != "INCONCLUSIVE"
-                and item.event.check in (None, row.target.check)
-                and audit.exploration == f"{question} [{row.evidence.refs[0]}]"
-                for row in rows
+                fact.verdict != "INCONCLUSIVE"
+                and verdicts.get(fact.check) == fact.verdict
+                and item.event.check in (None, fact.check)
+                and report.exploration == f"{question} [{fact.refs[0]}]"
+                for fact in added
             )
             if answered and question in questions:
                 questions.remove(question)
@@ -317,9 +273,7 @@ class Workflow(Message):
         revisit = ref and stage in {"explore", "design"} and step.stage in {"criteria", "audit", "report", "explore"}
         if not revisit and (stage != step.stage or (check not in step.targets if check else bool(step.targets))):
             raise rejected("STEP_NOT_AVAILABLE")
-        audit = self.audit
-        if revisit and audit.exploration:
-            audit = audit.model_copy(update={"exploration": None})
+        audit = self.audit.reopen_exploration(check, now) if revisit else self.audit
         positions[stage] = self.position
         reason = f"Investigate {ref}" if ref else step.reason
         updated = self.model_copy(
@@ -366,16 +320,24 @@ class Workflow(Message):
         pending = self.model_copy(update={"independent": True})
         now = clock()
         screen = pending.report(now)
-        if screen.stop != "REVIEW_INCOMPLETE" or screen.next.stage != "report" or timeout <= 0:
+        if (
+            screen.stop != "REVIEW_INCOMPLETE"
+            or screen.next.stage != "report"
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
             return pending
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
         try:
-            async with asyncio.timeout(timeout) as limit:
+            async with asyncio.timeout_at(deadline) as limit:
                 answer = await auditor(screen)
         except Exception:
             return pending
         now = clock()
         if (
             limit.expired()
+            or loop.time() >= deadline
             or now < screen.at
             or not isinstance(answer, Review)
             or answer.snapshot != digest(screen)
