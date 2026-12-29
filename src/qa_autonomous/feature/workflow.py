@@ -13,7 +13,7 @@ from qa_autonomous.sdk.basis import fresh_basis as fresh_basis
 from qa_autonomous.sdk.design import Fingerprint
 from qa_autonomous.sdk.messages import Count, Id, Message, Stamp, Text, UniqueJSON, digest, rejected, utc_now
 from qa_autonomous.sdk.stages import Proposal as Proposal
-from qa_autonomous.sdk.stages import Stage, Step, select
+from qa_autonomous.sdk.stages import Stage, Step, reread, restore_selection, select
 from qa_runtime.errors import RuntimeFailure
 
 
@@ -89,6 +89,7 @@ class Workflow(Message):
     approved: Fingerprint | None = None
     decisions: tuple[tuple[Stage, Count], ...] = ()
     discoveries: tuple[_Discovery, ...] = ()
+    selection: Step | None = None
 
     def _order(self, observations: int) -> int:
         for item in reversed(self.discoveries):
@@ -205,7 +206,12 @@ class Workflow(Message):
             positions["design"] = self.position
         if audit.exploration and audit.exploration != old.exploration:
             positions["explore"] = self._order(len(audit.facts))
-        updated = self.model_copy(update={"audit": audit, "decisions": tuple(positions.items()), "approved": None})
+        selected = self.selection
+        if selected and (audit.context != old.context or any(f.check in selected.targets for f in added)):
+            selected = None
+        updated = self.model_copy(
+            update={"audit": audit, "decisions": tuple(positions.items()), "approved": None, "selection": selected}
+        )
         if repeat and self.approved and self.report(now).stop is None:
             return updated.model_copy(update={"approved": _snapshot(updated.report(now))})
         return updated
@@ -250,7 +256,7 @@ class Workflow(Message):
             screen = self.report(now)
             if screen.next.stage != "report" or screen.stop != "REVIEW_INCOMPLETE":
                 return screen.next
-        return step
+        return restore_selection(step, self.selection)
 
     def propose(self, proposal: Proposal, now: Stamp) -> tuple[Self, Step]:
         """Narrow a ready step or revisit a check once. No operation is dispatched."""
@@ -266,9 +272,17 @@ class Workflow(Message):
             bases=self.bases(check, now, stage=stage) if proposal.ref else (),
         )
         audit = self.audit.reopen_exploration(check, now) if proposal.ref else self.audit
+        if target := reread(stage, check, proposal.ref):
+            audit = audit.withdraw_passes({target})
         positions[stage] = self.position
         updated = self.model_copy(
-            update={"audit": audit, "decisions": tuple(positions.items()), "budget": self.budget - 1, "approved": None}
+            update={
+                "audit": audit,
+                "decisions": tuple(positions.items()),
+                "budget": self.budget - 1,
+                "approved": None,
+                "selection": choice,
+            }
         )
         return updated, choice
 

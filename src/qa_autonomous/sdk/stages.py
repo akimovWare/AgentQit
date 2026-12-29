@@ -81,6 +81,18 @@ class Progress:
             raise rejected("EXPLORATION_NOT_READY")
 
 
+def restore_selection(step: Step, selected: Step | None) -> Step:
+    """A selection narrows only currently available work. Later receipts release it."""
+    if selected and selected.stage == step.stage and selected.targets and selected.targets[0] in step.targets:
+        return selected
+    return step
+
+
+def reread(stage: Stage, check: str | None, ref: str | None) -> str | None:
+    """Only a named, justified execution return withdraws a previous verification."""
+    return check if stage == "execute" and ref else None
+
+
 def _check_reason(reason: str | None) -> None:
     if reason is not None and not reason.strip():
         raise rejected("REASON_REQUIRED")
@@ -169,8 +181,8 @@ class State:
             and (current.stage != "execute" or current.check not in self.verified)
         ):
             return current.step()
-        if current and current.status == "active" and current.stage == step.stage and current.check in step.targets:
-            return current.step()
+        if current and current.status == "active":
+            step = restore_selection(step, current.step())
         if step.stage == "audit":
             if self.work.has_plan and not self.progress.explored and (self.work.blocked or self.work.inapplicable):
                 return Step(stage="explore", reason="Record an exploration outcome or its limitation")
@@ -332,7 +344,9 @@ class State:
         if status in {"completed", "skipped"} and not proposal.ref:
             raise rejected("FRESH_BASIS_REQUIRED")
         bases = self.bases(stage, proposal.check) if proposal.ref else ()
-        choice = select(proposal, self.next(), visited=status == "reopened", bases=bases)
+        last = self.latest.get(stage)
+        visited = status == "reopened" or bool(last and last.status == "active" and last.check)
+        choice = select(proposal, self.next(), visited=visited, bases=bases)
         reason = choice.reason
         if proposal.ref and self.observations[proposal.ref].kind == "question":
             reason = f"New question {proposal.ref}. {reason}"[:500]
@@ -543,8 +557,8 @@ def _fold(events, revision: str, budget: int, work: Work, previous: State | None
             event.verify_reference(observations, latest.get(event.stage))
             latest[event.stage] = event
             # A requested reread withdraws credit only on this check. A clarification does not.
-            if event.stage == "execute" and event.status == "reopened":
-                verified.pop(event.check, None)
+            if event.status == "reopened" and (check := reread(event.stage, event.check, event.ref)):
+                verified.pop(check, None)
             if event.status in {"resumed", "reopened"}:
                 resumed[event.stage] = event.order
             if event.status in {"active", "reopened", "resumed"}:

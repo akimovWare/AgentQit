@@ -685,18 +685,21 @@ async def test_selected_turn_and_workflow_issue_one_identical_synthetic_read(loc
     checks = audit.next(utc_now()).targets
     assert len(checks) == 2
     choice = Proposal(stage="execute", check=checks[index])
-    _, expected = Workflow(audit=audit, budget=3).propose(choice, utc_now())
+    flow, expected = Workflow(audit=audit, budget=3).propose(choice, utc_now())
     work = Work(sources_ready=True, criteria_ready=True, design_ready=True, required=checks)
     state = project((), revision=audit.revision, budget=3, work=work)
     turn = state.advance(state.propose(choice))
     step = turn.next
     if reload:
+        flow = Workflow.model_validate_json(flow.model_dump_json())
         journal = [StageEvent.model_validate_json(e.model_dump_json()) for e in turn.events]
         step = project(journal, revision=audit.revision, budget=3, work=work).next()
-    assert step.targets == expected.targets == (checks[index],)
+    assert step.targets == flow.next(utc_now()).targets == expected.targets == (checks[index],)
     updated = await observe(agent, host, task, audit, step.targets)
     assert len(updated.facts) == len(host.store.records()) == 1
     assert updated.facts[0].check == checks[index]
+    continued = flow.update(updated, utc_now())
+    assert Workflow.model_validate_json(continued.model_dump_json()).next(utc_now()).targets == (checks[1 - index],)
 
 
 @pytest.mark.anyio

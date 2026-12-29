@@ -504,3 +504,63 @@ def test_model_cannot_supply_a_blank_reason_to_workflow_or_the_stage_sdk():
     work = Work(sources_ready=True, criteria_ready=True, design_ready=True, required=("A", "B"))
     state = project((), revision=PLAN.revision, budget=1, work=work)
     assert denied(flow, request) == state.propose(request).rejected[0].reason == "REASON_REQUIRED"
+
+
+def test_workflow_and_projection_keep_a_requested_read_open_after_restart():
+    from qa_autonomous.sdk.stages import Observation, StageEvent, Work, project
+
+    flow, _ = Workflow(audit=PLAN, budget=8).propose(Proposal(stage="execute", check="A"), NOW)
+    flow = flow.update(READY, NOW).context(F)
+    request = Proposal(stage="execute", action="revisit", check="A", ref="F")
+    flow, step = flow.propose(request, NOW)
+    flow = resume(flow)
+    history = (
+        StageEvent(stage="execute", status="active", check="A", revision="v1", order=1, turn=1, reason="Selected"),
+        Observation(
+            kind="fact",
+            ref="receipt",
+            check="A",
+            revision="v1",
+            order=2,
+            turn=1,
+            eligible=True,
+            role="verification",
+            verifies=("A", "B"),
+        ),
+        Observation(**F.model_dump(), turn=2),
+    )
+    work = Work(turn=2, required=("A", "B"), sources_ready=True, criteria_ready=True, design_ready=True)
+    state = project(history, revision="v1", budget=8, work=work)
+    turn = state.advance(state.propose(request))
+    restored = project((*history, *turn.events), revision="v1", budget=7, work=work)
+    assert flow.next(NOW).targets == restored.next().targets == step.targets == ("A",)
+    assert flow.next(NOW).stage == restored.next().stage == "execute"
+    assert flow.report(NOW).verdict == "INCONCLUSIVE"
+    assert flow.report(NOW).checks[1].verdict == "PASS"
+    with pytest.raises(RuntimeFailure):
+        flow.audit.skip_exploration("Nothing more", NOW)
+    assert denied(flow, request) == restored.propose(request).rejected[0].reason == "FRESH_BASIS_REQUIRED"
+    fresh = flow.audit.record(fact("A", "new", observed_at=LATER))
+    done = resume(flow.update(fresh, LATER))
+    assert done.next(LATER).stage == "explore"
+    assert done.audit.skip_exploration("Only one reader", LATER).report(LATER).verdict == "PASS"
+
+
+def test_automatic_entry_and_exploration_selection_have_different_replay_semantics():
+    from qa_autonomous.sdk.stages import Observation, StageEvent, Work, project
+
+    work = Work(turn=1, sources_ready=True, criteria_ready=True, design_ready=True, required=("A",))
+    reading = Observation(**F.model_dump(), turn=1, role="verification")
+    state = project((reading,), revision="v1", budget=5, work=work)
+    history = reading, state.start()
+    state = project(history, revision="v1", budget=5, work=work)
+    request = proposal(None)
+    turn = state.advance(state.propose(request))
+    selected = StageEvent.model_validate_json(turn.events[0].model_dump_json())
+    restored = project((*history, selected), revision="v1", budget=4, work=work)
+    flow, _ = Workflow(audit=READY, budget=5).propose(request, NOW)
+    assert denied(resume(flow), request) == restored.propose(request).rejected[0].reason == "FRESH_BASIS_REQUIRED"
+    new = F.model_copy(update={"order": 6, "ref": "later"})
+    fresh = project((*history, selected, Observation(**new.model_dump(), turn=1)), revision="v1", budget=4, work=work)
+    assert fresh.propose(proposal("later")).accepted
+    assert resume(flow).context(new).propose(proposal("later"), NOW)[1].targets == ("A",)
