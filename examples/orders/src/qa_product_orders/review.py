@@ -81,6 +81,14 @@ async def cancel_and_read() -> tuple[Fact, Fact]:
 
 
 def review(action: Fact, api_fact: Fact) -> dict:
+    if (
+        action.ref != "orders.cancel"
+        or api_fact.ref != "orders.get"
+        or action.scope != API
+        or api_fact.scope != API
+        or not 0 < action.sequence < api_fact.sequence
+    ):
+        raise ValueError("Expected orders.cancel followed by orders.get for this order and build.")
     api = Check(API, EXPECTED).observe(api_fact)
     ui = Check(UI, EXPECTED)
     stages = []
@@ -92,9 +100,7 @@ def review(action: Fact, api_fact: Fact) -> dict:
         results = (api.verdict, ui.verdict)
         passed = results.count("PASS")
         resolved = len(results) - results.count("INCONCLUSIVE")
-        verdict = "FAIL" if "FAIL" in results else "PASS"
-        if resolved < len(results):
-            verdict = "INCONCLUSIVE"
+        verdict = "FAIL" if "FAIL" in results else "INCONCLUSIVE" if "INCONCLUSIVE" in results else "PASS"
         stages.append(
             dict(
                 ref=ui.history[-1].fact.ref,

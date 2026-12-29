@@ -98,6 +98,39 @@ async def test_replaying_a_review_never_repeats_the_write_or_changes_api_evidenc
 
 
 @pytest.mark.anyio
+async def test_confirmed_ui_failure_outweighs_an_inconclusive_get(orders, monkeypatch):
+    snapshot = review.OrderState.snapshot
+
+    def stale_read(self, order_id):
+        return {**snapshot(self, order_id), "status": "CREATED"}
+
+    monkeypatch.setattr(review.OrderState, "snapshot", stale_read)
+    report = review.review(*await review.cancel_and_read())
+    final = report["stages"][-1]
+    assert (final["api"], final["ui"], final["verdict"]) == ("INCONCLUSIVE", "FAIL", "FAIL")
+    assert (final["resolved"], final["passed"]) == (1, 0)
+
+
+def test_review_requires_a_later_get_for_the_same_order_and_build():
+    action = Fact(review.API, 1, "orders.cancel", "CANCELLED")
+    read = Fact(review.API, 2, "orders.get", "CANCELLED")
+    other = replace(review.API, entity="another-order")
+    for receipt, observation in (
+        (action, action),
+        (replace(action, ref="orders.get"), read),
+        (action, replace(read, ref="orders.cancel")),
+        (action, replace(read, sequence=1)),
+        (action, replace(read, scope=review.UI)),
+        (action, replace(read, scope=replace(review.API, build="other"))),
+        (action, replace(read, scope=other)),
+        (replace(action, scope=other), read),
+        (replace(action, scope=other), replace(read, scope=other)),
+    ):
+        with pytest.raises(ValueError, match=r"orders\.get"):
+            review.review(receipt, observation)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("damage", ["session", "attempt", "operation", "input", "pending", "body"])
 async def test_missing_or_unrelated_record_cannot_be_replaced_by_a_successful_receipt(orders, monkeypatch, damage):
     evidence = Session.evidence
