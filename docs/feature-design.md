@@ -74,7 +74,9 @@ async def assess(key, request_id, snapshot, designer, inventory, execution):
 
 For separate inspection and approval, use `inspect(key)` followed by
 `execute(request_id, prepared)`. Both paths recheck the source and inventory
-before opening the executor. A changed input requires a new plan.
+before opening the executor. Pass the original inspected task unchanged.
+Renaming or reassigning cases invalidates its approval. A changed input
+requires a new inspection.
 For a partial design, use the [host decision loop](feature-audit.md)
 and pass the exact `execute` targets as `observe=step.targets`. This read-only
 path validates each selected binding. A successful subset leaves the

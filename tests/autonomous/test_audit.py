@@ -488,3 +488,50 @@ def test_inconclusive_adjacent_observation_cannot_close_a_passing_feature():
     assert checked.report(NOW).verdict == "INCONCLUSIVE"
     with pytest.raises(RuntimeFailure):
         ready.record(conflict).skip_exploration("No additional risk", NOW)
+
+
+def test_challenging_a_prerequisite_does_not_erase_a_dependent_failure():
+    second = TARGETS[1].model_copy(update={"prerequisites": ("one",)})
+    plan = PLAN.model_copy(update={"targets": (TARGETS[0], second)})
+    failed = evidence(
+        "two", "bad", "FAIL", refs=("bad", "repeat"), scope=plan.scope("two"), observed_at="2026-03-16T00:00:11Z"
+    )
+    original = plan.record(evidence("one", "first")).record(failed)
+    at = "2026-03-16T00:00:12Z"
+    assert original.report(at).verdict == "FAIL"
+    challenged = original.challenge("one", "first", "The setup reader used an outdated replica.", at)
+    assert challenged.retired == ("first",)
+    assert challenged.report(at).checks[1].evidence == failed
+    for audit in (original, challenged):
+        ready = audit.record(evidence("one", "new", observed_at="2026-03-16T00:00:13Z"))
+        later = "2026-03-16T00:00:14Z"
+        check = evidence("two", "new-match", observed_at=later, scope=plan.scope("two"))
+        checked = ready.explore("Does a separate reader agree?", check, later)
+        report = checked.report(later)
+        assert report.verdict == "INCONCLUSIVE" and report.next.targets == ("two",)
+        assert report.checks[1].evidence == failed and report.checks[1].reason == "UNMET_DEPENDENCY"
+        assert report.checks[1].redundant == ("new-match",)
+
+
+def test_challenged_optional_probe_reopens_exploration_without_making_the_probe_mandatory():
+    optional = TARGETS[1].model_copy(update={"mandatory": False})
+    plan = PLAN.model_copy(update={"targets": (TARGETS[0], optional)})
+    ready = plan.record(evidence("one", "first"))
+    fact = evidence("two", "adjacent", scope=plan.scope("two"))
+    done = ready.explore("Does another reader agree?", fact, NOW)
+    assert done.report(NOW).verdict == "PASS"
+    reopened = done.challenge("two", "adjacent", "The other reader reused a cache.", NOW)
+    assert reopened.exploration is None and reopened.required_checks == {"one"}
+    assert reopened.next(NOW).stage == reopened.review(NOW).stage == "explore"
+    assert reopened.report(NOW).verdict == "INCONCLUSIVE"
+    assert reopened.explore("Replay?", fact, NOW) is reopened
+    skipped = reopened.skip_exploration("No other independent reader is authorized.", NOW)
+    assert skipped.next(NOW).stage == "audit" and skipped.report(NOW).verdict == "PASS"
+
+
+def test_an_unrelated_optional_observation_does_not_override_a_completed_investigation():
+    optional = TARGETS[1].model_copy(update={"mandatory": False})
+    plan = PLAN.model_copy(update={"targets": (TARGETS[0], optional)})
+    checked = plan.record(evidence("one", "first")).explore("Can the seat change?", evidence("one", "probe"), NOW)
+    unrelated = evidence("two", "other", "INCONCLUSIVE", scope=plan.scope("two"))
+    assert checked.record(unrelated).report(NOW).verdict == "PASS"

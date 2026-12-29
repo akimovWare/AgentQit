@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from qa_autonomous.feature.catalog import Inventory
 from qa_autonomous.feature.design import design
@@ -18,6 +18,7 @@ class Prepared:
     feature: Feature
     design: Design
     inventory: Inventory
+    _approved_stamp: str | None = field(default=None, repr=False, compare=False, kw_only=True)
 
     @property
     def gaps(self) -> tuple[Gap, ...]:
@@ -56,18 +57,21 @@ class FeatureAgent:
         if key != feature.key:
             raise rejected("SOURCE_SCOPE")
         proposal = await design(feature, self.designer, timeout=self.timeout)
-        return Prepared(feature, proposal, await self.inventory(proposal))
+        task = Prepared(feature, proposal, await self.inventory(proposal))
+        return replace(task, _approved_stamp=task.stamp)
 
     async def execute(self, run: str, task: Prepared, *, observe: tuple[str, ...] | None = None) -> Assessment:
         """A selected follow-up is observation only, even when the executor has write transitions."""
+        if task.stamp != task._approved_stamp:
+            raise rejected("PREPARED_TASK_CHANGED")
         if task.gaps and observe is None:
             return Assessment(design=task.design, gaps=task.gaps, result=None)
         select_cases(task.feature, task.design, task.inventory, observe)
         fresh = await self.snapshot(task.feature.key)
         if fresh.ref != task.feature.ref:
             raise rejected("SOURCE_MOVED")
-        current = Prepared(fresh, task.design, await self.inventory(task.design))
-        if current.gaps != task.gaps or current.stamp != task.stamp:
+        current = replace(task, feature=fresh, inventory=await self.inventory(task.design))
+        if current.gaps != task.gaps or current.stamp != task._approved_stamp:
             raise rejected("INVENTORY_MOVED")
         async with self.execution(current) as executor:
             if executor.inventory != current.inventory:

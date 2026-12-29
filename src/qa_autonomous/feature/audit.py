@@ -232,7 +232,7 @@ class Audit(Message):
         return self.model_copy(update={"facts": (*self.facts, fact), "exploration": exploration})
 
     def challenge(self, check: str, ref: str, reason: str, now: Stamp) -> Self:
-        """Withdraw a current pass and its dependents without changing any binding."""
+        """Withdraw a pass and dependent matches without changing any binding."""
         if not reason.strip() or len(reason) > 500:
             raise rejected("CHALLENGE_REASON_REQUIRED")
         row = next((r for r in self._coverage(now) if r.target.check == check), None)
@@ -243,8 +243,17 @@ class Audit(Message):
             affected.update(linked)
         event = Challenge(check=check, ref=ref, reason=reason, at=now, affected=tuple(sorted(affected)))
         # Retire earlier matches too. Removing only the latest could expose an older pass.
-        retired = tuple(f.refs[0] for f in self.facts if f.check in affected or f.refs[0] in self.retired)
-        return self.model_copy(update={"retired": retired, "challenges": (*self.challenges, event)})
+        retired = tuple(
+            f.refs[0] for f in self.facts if (f.check in affected and f.verdict == "PASS") or f.refs[0] in self.retired
+        )
+        exploration = None if any(self._explored(key) for key in set(retired) - set(self.retired)) else self.exploration
+        return self.model_copy(
+            update={"retired": retired, "challenges": (*self.challenges, event), "exploration": exploration}
+        )
+
+    def _explored(self, ref: str) -> bool:
+        """Match only the trailing journal reference appended by explore()."""
+        return self.exploration is not None and self.exploration.endswith(f" [{ref}]")
 
     def revised(self, plan: Self) -> Self:
         """Retain history across a redesign. Only unchanged bindings can use old evidence."""
@@ -289,7 +298,9 @@ class Audit(Message):
         if not reason.strip() or len(reason) > 480:
             raise rejected("EXPLORATION_REASON_REQUIRED")
         if self.review(now).stage != "explore" or any(
-            row.target.mandatory and row.verdict != "PASS" for row in self._coverage(now)
+            (row.target.mandatory and row.verdict != "PASS")
+            or (row.evidence is not None and row.verdict == "INCONCLUSIVE")
+            for row in self._coverage(now)
         ):
             raise rejected("EXPLORATION_NOT_READY")
         return self.model_copy(update={"exploration": f"Skipped: {reason}"})
@@ -434,11 +445,12 @@ class Audit(Message):
         if step := self._grounding() or self._planning():
             return step
         rows = self._coverage(now)
-        # A recorded but inconclusive probe leaves a risk open. Unused optional checks do not.
+        # Only the probe offered as exploration can leave an additional risk open.
         gaps = [
             r.target.check
             for r in rows
-            if r.verdict == "INCONCLUSIVE" and (r.target.mandatory or r.evidence is not None)
+            if r.verdict == "INCONCLUSIVE"
+            and (r.target.mandatory or (r.evidence and self._explored(r.evidence.refs[0])))
         ]
         gaps.extend(g.ref for g in self.gaps)
         if gaps:

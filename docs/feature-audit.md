@@ -149,10 +149,16 @@ assert disputed.report(now).verdict == "INCONCLUSIVE"
 Use the selected IDs to collect a verified observation with a new journal
 reference and an observation timestamp strictly later than the challenge.
 Wait for the next timestamp if the host clock has one-second resolution.
-All earlier matches for that check and its transitive dependents are retired.
-Unrelated checks keep their evidence. A challenge cannot remove a confirmed
-failure. Continue through `next` and `review` again, including any outstanding
-exploration. If an external reviewer cannot respond, stop with
+The challenge retires earlier passes on that check and its transitive
+dependents. It preserves conflicting readings and confirmed failures.
+A new prerequisite pass cannot validate an older dependent failure
+retroactively. Coverage stays inconclusive while that contradiction is
+current, even if a later read matches the expectation.
+
+If the challenge withdraws the evidence used for exploration, the host
+must explore again or request an eligible skip. The optional probe stays
+optional. Other observations retain their original scope and weight.
+Continue through `next` and `review` again. If an external reviewer cannot respond, stop with
 `report(now, stop="AUDIT_UNAVAILABLE")`. Keep the challenged audit alongside
 its original journal when resuming. Loading the original run alone does
 not recreate a later review.
@@ -163,7 +169,10 @@ not recreate a later review.
   `qa_autonomous.feature.audit_inputs` with the inspected task, run ID, build,
   independent source pins and preassigned subject IDs by case. Pass
   `observe=step.targets` to `agent.execute` for an observation-only subset.
-  The agent and executor recheck the full design, sources and inventory.
+  Keep the original `Prepared` returned by `inspect`. The agent checks its
+  original stamp before any source, catalog or execution I/O. Select IDs
+  without editing the proposal. The executor rechecks the full design
+  and inventory before acquiring a subject.
   A missing scenario, free question or invalid binding on another identified
   case can leave a selected read available. Ambiguous case names, missing
   sources and invalid selected bindings block the read. Targeted observations

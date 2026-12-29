@@ -758,3 +758,42 @@ async def test_two_confirmed_mismatches_and_an_independent_pass_forbid_skip(feat
     with pytest.raises(RuntimeFailure):
         captured.skip_exploration("No additional risk", now)
     assert captured.report(now, stop="AUDIT_UNAVAILABLE").verdict == "FAIL"
+
+
+@pytest.mark.anyio
+async def test_selected_read_rejects_reassigned_names_before_any_io(feature_task):
+    agent, host, initial = feature_task
+    extra = Source(ref="waitlist", revision="r4", kind="requirement", excerpt="Notify the next waiting visitor.")
+    feature = initial.feature.model_copy(update={"sources": (*initial.feature.sources, extra)})
+    calls = []
+
+    async def snapshot(key):
+        calls.append("snapshot")
+        return feature
+
+    agent = replace(agent, snapshot=snapshot)
+    task = await agent.inspect(feature.key)
+    first, second = task.design.proposal.cases
+    assert Gap(reason="untested_requirement", ref=extra.ref) in task.gaps
+    audit = host.audit = from_feature(
+        task,
+        run="trial",
+        build=EXAMPLE["BUILD"],
+        pins={**EXAMPLE["PINS"], extra.ref: extra.revision},
+        subjects={first.name: "seat-0", second.name: "seat-1"},
+    )
+    selected = audit.next(utc_now()).targets[:1]
+    proposal = task.design.proposal.model_copy(
+        update={
+            "cases": (first.model_copy(update={"name": second.name}), second.model_copy(update={"name": first.name}))
+        }
+    )
+    reassigned = replace(task, design=task.design.model_copy(update={"proposal": proposal}))
+    calls.clear()
+    with pytest.raises(RuntimeFailure) as error:
+        await agent.execute(audit.run, reassigned, observe=selected)
+    assert error.value.code == "PREPARED_TASK_CHANGED"
+    assert not calls and not host.store.records()
+    result = (await agent.execute(audit.run, task, observe=selected)).result
+    assert result.design == task.design.ref and len(host.store.records()) == 1
+    assert result.outcomes[0].subject == "seat-0"
