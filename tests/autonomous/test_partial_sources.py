@@ -1,0 +1,386 @@
+"""Partial feature snapshots use the real design, admission, journal and audit paths."""
+
+import json
+from dataclasses import replace
+from pathlib import Path
+from runpy import run_path
+
+import pytest
+from pydantic import ValidationError
+
+from qa_autonomous.feature.agent import FeatureAgent
+from qa_autonomous.feature.audit import Audit, Report
+from qa_autonomous.feature.audit_inputs import collect, from_feature
+from qa_autonomous.feature.design import TableDesigner, observable_cases
+from qa_autonomous.feature.fixtures import State, Transition
+from qa_autonomous.feature.runner import Executor
+from qa_autonomous.sdk.design import Feature, Gap, Scenario, Value
+from qa_autonomous.sdk.messages import digest, utc_now
+from qa_runtime.errors import RuntimeFailure
+from qa_runtime.evidence import EvidenceScope, RunStore
+
+EXAMPLE = run_path(str(Path(__file__).parents[2] / "examples/autonomous/feature_cycle.py"))
+PINS = EXAMPLE["PINS"]
+BASE = tuple(PINS.items())
+
+
+def snapshot(*, available=False, revision="r4", kind="contract", probe=False):
+    data = EXAMPLE["FEATURE"].model_dump()
+    data["sources"] += (
+        dict(
+            ref="b",
+            revision=revision,
+            kind=kind,
+            excerpt="Reserve one seat." if available else "",
+            **({} if available else {"unavailable": "offline"}),
+        ),
+    )
+    first, second = data["objectives"]
+    first["source_pins"] = BASE
+    second["source_pins"] = (*BASE, ("b", "r4"))
+    if probe:
+        data["objectives"] += (
+            dict(first, name="adjacent", capability="adjacent", factors=(dict(first["factors"][0], levels=(2,)),)),
+        )
+    return data
+
+
+@pytest.fixture
+def local(tmp_path):
+    store = RunStore(tmp_path)
+    store.initialize(
+        EvidenceScope(product="tests", profile="offline", profile_digest=digest(1), registry_digest=digest(2))
+    )
+    host = EXAMPLE["Counter"](store)
+    return FeatureAgent(host.snapshot, TableDesigner(), host.inventory, host.execution), host
+
+
+def plan(task, pins=PINS, *, reserve_probe=True):
+    subjects = {
+        case.name: f"seat-{case.vector.values[0].value}"
+        for case in task.design.proposal.cases
+        if reserve_probe or case.vector.objective != "adjacent"
+    }
+    return from_feature(task, run="trial", build=EXAMPLE["BUILD"], pins=pins, subjects=subjects)
+
+
+async def observe(agent, host, task, audit, targets, question=None):
+    host.audit = audit
+    result = (await agent.execute(audit.run, task, observe=targets)).result
+    assert result.verdict == "INCONCLUSIVE"
+    assert [row.case for row in result.outcomes] == list(targets)
+    assert all(row.verdict == "PASS" and not row.receipts for row in result.outcomes)
+    return collect(audit, task, result, oracle=host.oracle, verify=host.verify, now=utc_now(), question=question)
+
+
+@pytest.mark.anyio
+async def test_partial_cycle_revisits_only_b_and_preserves_a(local):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot(probe=True))
+    task = await agent.inspect("tickets")
+    a, b, adjacent = (case.name for case in task.design.proposal.cases)
+    assert (await agent.execute("trial", task)).result is None
+    audit = plan(task, reserve_probe=False)
+    first = audit.next(utc_now())
+    assert (first.stage, first.targets) == ("execute", (a,))
+    audit = await observe(agent, host, task, audit, first.targets)
+    assert audit.next(utc_now()).stage == "explore"
+    with pytest.raises(RuntimeFailure):
+        audit.skip_exploration("Stop now", utc_now())
+    audit = audit.revised(plan(task))
+    audit = await observe(agent, host, task, audit, (adjacent,), "Does a second counter agree?")
+    now = utc_now()
+    assert audit.next(now).stage == "audit"
+    report = audit.report(now)
+    assert report.verdict == "INCONCLUSIVE"
+    assert audit.review(now) == report.next
+    assert report.next.stage == "design" and report.next.targets == ("b",)
+    assert Gap(reason="unavailable_source", ref="b") in report.gaps
+    assert "b@r4" in report.text() and "offline" in report.text()
+    assert Report.model_validate_json(report.model_dump_json()) == report
+    audit = Audit.model_validate_json(audit.model_dump_json())
+    host.feature = Feature.model_validate(snapshot(available=True, probe=True))
+    refreshed = await agent.inspect("tickets")
+    revised = audit.revised(plan(refreshed, PINS | {"b": "r4"}))
+    assert revised.scope(a) == audit.scope(a)
+    step = revised.next(now)
+    assert (step.stage, step.targets) == ("execute", (b,))
+    done = await observe(agent, host, refreshed, revised, step.targets)
+    assert done.report(utc_now()).verdict == "PASS"
+    assert [f.check for f in done.facts] == [a, adjacent, b]
+    assert done.facts[:2] == audit.facts
+    records = host.store.records()
+    assert len(records) == 3 and {r.input["subject"] for r in records} == {"seat-0", "seat-1", "seat-2"}
+    assert {digest(r.payload()) for r in records} == {ref for fact in done.facts for ref in fact.refs}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("issue", ["dependent", "mixed", "implicit", "global", "deleted", "restored", "tampered"])
+async def test_denied_before_any_execution(local, issue):
+    agent, host = local
+    data = snapshot()
+    if issue == "implicit":
+        del data["objectives"][0]["source_pins"]
+    if issue == "global":
+        data["incomplete"] = True
+    host.feature = Feature.model_validate(data)
+    task = await agent.inspect("tickets")
+    a, b = (case.name for case in task.design.proposal.cases)
+    selection = {"dependent": (b,), "mixed": (a, b)}.get(issue, (a,))
+    if issue == "deleted":
+        host.feature = EXAMPLE["FEATURE"]
+    elif issue == "restored":
+        host.feature = Feature.model_validate(snapshot(available=True))
+    elif issue == "tampered":
+        data["objectives"][1]["source_pins"] = BASE
+        task = replace(task, feature=Feature.model_validate(data))
+    else:
+        assert b not in plan(task).next(utc_now()).targets
+        with pytest.raises(RuntimeFailure):
+            await Executor(host, task.inventory, "local").run("trial", task.feature, task.design, observe=selection)
+
+    def denied(prepared):
+        pytest.fail("No execution context may open")
+
+    with pytest.raises(RuntimeFailure) as error:
+        await replace(agent, execution=denied).execute("trial", task, observe=selection)
+    if issue in {"deleted", "restored"}:
+        assert error.value.code == "SOURCE_MOVED"
+    if issue == "tampered":
+        assert error.value.code == "PREPARED_TASK_CHANGED"
+    assert not host.store.records()
+
+
+@pytest.mark.anyio
+async def test_other_revision_cannot_satisfy_an_old_assignment(local):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot())
+    task = await agent.inspect("tickets")
+    a, b = (case.name for case in task.design.proposal.cases)
+    audit = await observe(agent, host, task, plan(task), (a,))
+    returned = snapshot(available=True, revision="r5")
+    with pytest.raises(ValidationError):
+        Feature.model_validate(returned)
+    returned["objectives"][1]["source_pins"] = (*BASE, ("b", "r5"))
+    host.feature = Feature.model_validate(returned)
+    with pytest.raises(RuntimeFailure) as error:
+        await agent.execute("trial", task, observe=(a,))
+    assert error.value.code == "SOURCE_MOVED"
+    fresh = await agent.inspect("tickets")
+    for pins in (PINS, PINS | {"b": "r4"}):
+        refused = audit.revised(plan(fresh, pins))
+        assert refused.next(utc_now()).stage == "sources"
+        assert refused.report(utc_now()).verdict == "INCONCLUSIVE"
+    authorized = audit.revised(plan(fresh, PINS | {"b": "r5"}))
+    assert authorized.next(utc_now()).targets == (b,)
+    assert len(host.store.records()) == 1
+
+
+@pytest.mark.anyio
+async def test_unavailable_primary_is_never_an_oracle(local):
+    agent, host = local
+    data = snapshot(kind="requirement")
+    data["objectives"][1]["source"] = "b"
+    host.feature = Feature.model_validate(data)
+    task = await agent.inspect("tickets")
+    assert [r.source for r in task.design.analysis.requirements] == ["rule"]
+    assert [c.vector.objective for c in task.design.proposal.cases] == ["empty"]
+    assert plan(task).next(utc_now()).stage == "execute"
+    assert plan(task).review(utc_now()).targets[-1] == "b"
+    case = task.design.proposal.cases[0]
+    with pytest.raises(ValidationError):
+        Scenario.model_validate(case.model_dump() | {"source_pins": BASE})
+
+
+@pytest.mark.parametrize(
+    "pins",
+    [
+        (("change", "c8"),),
+        (("rule", "r3"),),
+        (*BASE, ("rule", "r3")),
+        (*BASE, ("unknown", "r4")),
+        (*BASE, ("b", "old")),
+        (("rule", 3), ("change", "c8")),
+    ],
+)
+def test_host_must_pin_the_oracle_and_change_and_only_known_revisions(pins):
+    data = snapshot()
+    data["objectives"][0]["source_pins"] = pins
+    with pytest.raises(ValidationError):
+        Feature.model_validate_json(json.dumps(data))
+
+
+def test_strict_wire_and_legacy_digest():
+    example = Path(__file__).parents[2] / "examples/autonomous/pass-check.json"
+    old = Feature.model_validate_json(example.read_bytes())
+    assert old.ref == "9ab7f473c7e6fd90445454bc57dc7c88f805a3180e0489d32425a7e2c260fcd0"
+    assert "unavailable" not in old.model_dump_json() and "source_pins" not in old.model_dump_json()
+    current = Feature.model_validate(snapshot())
+    assert Feature.model_validate_json(current.model_dump_json()) == current
+    for extra in ({"excerpt": "Stale content"}, {"unavailable": False}, {"available": True}):
+        data = snapshot()
+        data["sources"][-1].update(extra)
+        with pytest.raises(ValidationError):
+            Feature.model_validate_json(json.dumps(data))
+    with pytest.raises(ValidationError):
+        Feature.model_validate_json(current.model_dump_json().replace("qa.feature/v1", "qa.feature/v2"))
+    with pytest.raises(ValidationError):
+        Feature.model_validate_json(
+            current.model_dump_json().replace('"source_pins":', '"source_pins":[],"source_pins":')
+        )
+
+
+@pytest.mark.anyio
+async def test_designer_cannot_shorten_a_host_assignment(local):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot())
+
+    class Substitution(TableDesigner):
+        async def analyze(self, feature):
+            source = feature.sources[-1]
+            assert source.unavailable == "offline" and not source.excerpt
+            # Even an in-process adapter that bypasses frozen models only gets its own copy.
+            object.__setattr__(feature.objectives[1], "source_pins", BASE)
+            return await super().analyze(feature)
+
+    agent = replace(agent, designer=Substitution())
+    task = await agent.inspect("tickets")
+    a, b = (case.name for case in task.design.proposal.cases)
+    assert task.feature.objectives[1].source_pins == (*BASE, ("b", "r4"))
+    assert plan(task).next(utc_now()).targets == (a,)
+    with pytest.raises(RuntimeFailure):
+        await agent.execute("trial", task, observe=(b,))
+    assert not host.store.records()
+
+
+@pytest.mark.anyio
+async def test_dropping_an_unavailable_source_cannot_close_a_gap(local):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot())
+    task = await agent.inspect("tickets")
+    audit = plan(task)
+    captured = await observe(agent, host, task, audit, audit.next(utc_now()).targets)
+    stripped = captured.model_copy(update={"gaps": ()})
+    assert stripped.next(utc_now()).stage == "sources"
+    data = snapshot()
+    data["objectives"] = data["objectives"][:1]
+    data["sources"] = data["sources"][:2]
+    host.feature = Feature.model_validate(data)
+    other = plan(await agent.inspect("tickets"))
+    dropped = captured.revised(other).revised(other)
+    assert dropped.next(utc_now()).stage == "sources"
+    assert Gap(reason="unverified_source", ref="b") in dropped.gaps
+    with pytest.raises(RuntimeFailure):
+        dropped.skip_exploration("Nothing more to check.", utc_now())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["change", "context", "contract"])
+async def test_changed_dependency_retires_only_the_affected_fact(local, kind):
+    agent, host = local
+    data = snapshot(available=True, kind=kind)
+    host.feature = Feature.model_validate(data)
+    task = await agent.inspect("tickets")
+    pins = PINS | {"b": "r4"}
+    first = plan(task, pins)
+    a, b = first.next(utc_now()).targets
+    first = await observe(agent, host, task, first, (a,))
+    first = await observe(agent, host, task, first, (b,))
+    data["sources"][-1].update(revision="r5", excerpt="Keep two seats.")
+    data["objectives"][1]["source_pins"] = (*BASE, ("b", "r5"))
+    host.feature = Feature.model_validate(data)
+    fresh = await agent.inspect("tickets")
+    revised = first.revised(plan(fresh, PINS | {"b": "r5"}))
+    assert revised.scope(a) == first.scope(a) and revised.scope(b) != first.scope(b)
+    assert revised.next(utc_now()).targets == (b,)
+    assert revised.facts == first.facts and revised.retired == first.facts[1].refs
+    assert revised.report(utc_now()).checks[0].evidence == first.facts[0]
+    with pytest.raises(RuntimeFailure):
+        revised.record(first.facts[1])
+
+
+@pytest.mark.anyio
+async def test_invalid_or_absent_input_stops_before_model_and_zero_is_a_value(local):
+    agent, host = local
+
+    class Unreachable(TableDesigner):
+        async def analyze(self, feature):
+            pytest.fail("No unverified material can reach a designer")
+
+    data = snapshot()
+    data["sources"][0].update(unavailable="denied", excerpt="")
+    host.feature = Feature.model_validate(data)
+    with pytest.raises(RuntimeFailure) as error:
+        await replace(agent, designer=Unreachable()).inspect("tickets")
+    assert error.value.code == "INCOMPLETE_SOURCES"
+    data = snapshot()
+    host.feature = Feature.model_validate(data)
+    a, change, b = host.feature.sources
+    invalid = b.model_copy(update={"excerpt": "Stale text"})
+    host.feature = host.feature.model_copy(update={"sources": (a, change, invalid)})
+    with pytest.raises(RuntimeFailure):
+        await replace(agent, designer=Unreachable()).inspect("tickets")
+    host.feature = Feature.model_validate(data)
+    task = await agent.inspect("tickets")
+    audit = plan(task)
+    good = await observe(agent, host, task, audit, audit.next(utc_now()).targets)
+    assert good.facts[0].actual == "False" and good.facts[0].substantive
+
+
+@pytest.mark.anyio
+async def test_no_assignment_and_unverified_pins_stay_closed(local):
+    agent, host = local
+    data = snapshot()
+    for obj in data["objectives"]:
+        del obj["source_pins"]
+    host.feature = Feature.model_validate(data)
+    task = await agent.inspect("tickets")
+    assert plan(task).next(utc_now()).stage == "sources"
+    with pytest.raises(RuntimeFailure):
+        await agent.execute("trial", task, observe=(task.design.proposal.cases[0].name,))
+    host.feature = Feature.model_validate(snapshot())
+    task = await agent.inspect("tickets")
+    for pins in ({}, {"rule": "r3"}, PINS | {"change": "c0"}, PINS | {"unknown": "r1"}):
+        assert plan(task, pins).next(utc_now()).stage == "sources"
+    assert not host.store.records()
+
+
+@pytest.mark.anyio
+async def test_legacy_stamp_and_selection_cannot_be_used_to_strip_gaps(local):
+    agent, host = local
+    old = await agent.inspect("tickets")
+    assert old.stamp == digest([old.feature.ref, old.design.ref, [], [digest(b) for b in old.inventory.available]])
+    assert observable_cases(old.design, old.design.gaps) == old.design.proposal.cases
+    host.feature = Feature.model_validate(snapshot())
+    task = await agent.inspect("tickets")
+    assert not observable_cases(task.design, task.design.gaps)
+    assert task.stamp != old.stamp
+    changed = replace(task, inventory=replace(task.inventory, gaps=(Gap(reason="unknown", ref="released"),)))
+    assert changed.stamp != task.stamp
+    with pytest.raises(RuntimeFailure) as error:
+        plan(changed)
+    assert error.value.code == "PREPARED_TASK_CHANGED"
+    with pytest.raises(RuntimeFailure) as error:
+        await agent.execute("trial", changed, observe=(task.design.proposal.cases[0].name,))
+    assert error.value.code == "PREPARED_TASK_CHANGED"
+
+
+@pytest.mark.anyio
+async def test_partial_read_cannot_use_an_available_write_transition(local):
+    agent, host = local
+    host.feature = Feature.model_validate(snapshot())
+    task = await agent.inspect("tickets")
+    move = Transition(capability="empty", delta=(Value(name="seats", value=-1),), max_units=1)
+
+    async def current(lease):
+        return State.of({"seats": 1})
+
+    async def denied(intent):
+        pytest.fail("A selected read cannot prepare a fixture")
+
+    host.current, host.authorize = current, denied
+    executor = Executor(host, task.inventory, "local", transitions=(move,))
+    selection = plan(task).next(utc_now()).targets
+    result = await executor.run("trial", task.feature, task.design, observe=selection)
+    assert result.outcomes[0].reason == "NO_PREPARATION_PATH"
+    assert not result.outcomes[0].receipts and not host.store.records()

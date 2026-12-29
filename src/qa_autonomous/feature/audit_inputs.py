@@ -20,20 +20,23 @@ def from_feature(
     feature, design = task.feature, task.design
     if feature.ref != design.feature_ref:
         raise rejected("SOURCE_MOVED")
+    task.require_approved()
     reviewed = review(feature, design.analysis, design.proposal)
     gaps = list(dict.fromkeys((*task.gaps, *reviewed)))
     sources = {s.ref: s for s in feature.sources}
+    objectives = {obj.name: obj for obj in feature.objectives}
+    required = {ref for obj in feature.objectives for ref, _ in obj.source_pins}
+    required.update(c.source for c in design.analysis.requirements)
     gaps.extend(
         Gap(reason="unverified_source", ref=s.ref)
         for s in feature.sources
-        if (s.kind in {"change", "requirement"} or any(c.source == s.ref for c in design.analysis.requirements))
-        and s.ref not in pins
+        if not s.unavailable and (s.kind in {"change", "requirement"} or s.ref in required) and s.ref not in pins
     )
     # Display the host's approved text. Model paraphrases and risks cannot replace it.
     criteria = tuple(
         c.model_copy(update={"behavior": sources[c.source].excerpt[:500]}) for c in design.analysis.requirements
     )
-    cases = observable_cases(design, reviewed)
+    cases = observable_cases(design, reviewed, feature=feature)
     capabilities = {cap for case in design.proposal.cases for cap in case.capabilities}
     unavailable = {g.ref for g in task.inventory.gaps}
     targets = []
@@ -57,6 +60,7 @@ def from_feature(
                 subject=subjects[case.name],
                 operation=binding.operation,
                 binding=digest([case.vector.key, digest(binding)]),
+                source_pins=objectives[case.vector.objective].source_pins,
             )
         )
     return Audit(
@@ -96,6 +100,7 @@ def collect(
         or current.criteria != audit.criteria
         or not set(current.questions) <= set(audit.questions)
         or current.next(now).stage == "sources"
+        or audit.next(now).stage == "sources"
         or not set(current.gaps) <= set(audit.gaps)
     ):
         raise rejected("EVIDENCE_SCOPE_MISMATCH")

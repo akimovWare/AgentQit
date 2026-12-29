@@ -65,7 +65,7 @@ def select_cases(
     """Recheck the original proposal before narrowing it to authorized reads."""
     if design.feature_ref != feature.ref:
         raise rejected("INCOMPLETE_DESIGN")
-    cases = observable_cases(design, review(feature, design.analysis, design.proposal))
+    cases = observable_cases(design, review(feature, design.analysis, design.proposal), feature=feature)
     if not cases or (design.gaps and observe is None):
         raise rejected("INCOMPLETE_DESIGN")
     if observe is not None:

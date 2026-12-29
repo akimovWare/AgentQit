@@ -7,6 +7,8 @@ from collections.abc import Iterator
 from itertools import combinations, count, product
 from math import prod
 
+from pydantic import ValidationError
+
 from qa_autonomous.sdk.design import (
     Analysis,
     Design,
@@ -52,10 +54,19 @@ def vectors(objective: Objective) -> Iterator[Vector]:
     raise rejected("DESIGN_SPACE_LIMIT")
 
 
+def _snapshot(feature: Feature) -> Feature:
+    # model_copy(update=...) skips validation. Detach the designer's input from the host's bindings.
+    try:
+        return Feature.model_validate(feature.model_dump())
+    except ValidationError:
+        raise rejected("INVALID_FEATURE") from None
+
+
 def _complete(feature: Feature, analysis: Analysis) -> list[Gap]:
-    requirements = {s.ref for s in feature.sources if s.kind == "requirement"}
-    sources = requirements | {s.ref for s in feature.sources if s.kind == "contract"}
-    changes = {s.ref for s in feature.sources if s.kind == "change"}
+    available = tuple(s for s in feature.sources if not s.unavailable)
+    requirements = {s.ref for s in available if s.kind == "requirement"}
+    sources = requirements | {s.ref for s in available if s.kind == "contract"}
+    changes = {s.ref for s in available if s.kind == "change"}
     refs = {r.source for r in analysis.requirements}
     if (
         len({r.name for r in analysis.requirements}) != len(analysis.requirements)
@@ -65,15 +76,29 @@ def _complete(feature: Feature, analysis: Analysis) -> list[Gap]:
         raise rejected("UNGROUNDED_ANALYSIS")
     result = [Gap(reason="unexamined_change", ref=ref) for ref in sorted(changes - set(analysis.changes))]
     result.extend(Gap(reason="unexamined_requirement", ref=ref) for ref in sorted(requirements - refs))
+    missing = {s.ref for s in feature.sources if s.unavailable}
+    result.extend(Gap(reason="unavailable_source", ref=ref) for ref in sorted(missing))
+    pinned = {ref for obj in feature.objectives for ref, _ in obj.source_pins}
     if (
         feature.incomplete
+        or (missing and not pinned)
         or not changes
-        or any(not s.excerpt.strip() for s in feature.sources if s.ref in refs | requirements | changes)
+        or any(not s.excerpt.strip() for s in available if s.ref in refs | requirements | changes | pinned)
     ):
         result.append(Gap(reason="incomplete_sources", ref=feature.key))
     if analysis.questions:
         result.append(Gap(reason="open_question", ref=feature.key))
     return result
+
+
+def _independent(feature: Feature) -> set[str]:
+    """Only the host can narrow an objective to a verified subset of a partial snapshot."""
+    available = {(s.ref, s.revision) for s in feature.sources if not s.unavailable}
+    return {
+        obj.name
+        for obj in feature.objectives
+        if (obj.source_pins or len(available) == len(feature.sources)) and set(obj.source_pins) <= available
+    }
 
 
 def _valid_vector(vector: Vector, objective: Objective) -> bool:
@@ -83,6 +108,7 @@ def _valid_vector(vector: Vector, objective: Objective) -> bool:
 
 def review(feature: Feature, analysis: Analysis, proposal: Proposal) -> tuple[Gap, ...]:
     """Do not accept a coverage or feasibility assertion from the designer."""
+    feature = _snapshot(feature)
     gaps = _complete(feature, analysis)
     objectives = {obj.name: obj for obj in feature.objectives}
     requirements = {r.name: r for r in analysis.requirements}
@@ -114,7 +140,10 @@ def review(feature: Feature, analysis: Analysis, proposal: Proposal) -> tuple[Ga
         ordering = {f.name: i for i, f in enumerate(obj.factors)}
         pairs[obj.name].update(_pairs(tuple(sorted(vector.values, key=lambda v: ordering[v.name]))))
     gaps.extend(Gap(reason="untested_requirement", ref=ref) for ref in sorted(requirements.keys() - covered))
+    eligible = _independent(feature)
     for obj in feature.objectives:
+        if obj.name not in eligible:
+            continue
         for vector in vectors(obj):
             if obj.coverage == "all" and vector.key in seen:
                 continue
@@ -126,14 +155,24 @@ def review(feature: Feature, analysis: Analysis, proposal: Proposal) -> tuple[Ga
     return tuple(gaps)
 
 
-def observable_cases(design: Design, reviewed: tuple[Gap, ...]) -> tuple[Scenario, ...]:
+def observable_cases(
+    design: Design, reviewed: tuple[Gap, ...], *, feature: Feature | None = None
+) -> tuple[Scenario, ...]:
     """Keep local binding failures out of reads. Unknown or ambiguous scope blocks the proposal."""
     if design.gaps != reviewed or any(
-        g.reason not in {"missing_vector", "untested_requirement", "open_question", "invalid_binding"} for g in reviewed
+        g.reason
+        not in {"missing_vector", "untested_requirement", "open_question", "invalid_binding", "unavailable_source"}
+        for g in reviewed
     ):
         return ()
     invalid = {g.ref for g in reviewed if g.reason == "invalid_binding"}
-    return tuple(case for case in design.proposal.cases if case.name not in invalid)
+    cases = tuple(case for case in design.proposal.cases if case.name not in invalid)
+    if not any(g.reason == "unavailable_source" for g in reviewed):
+        return cases
+    if not feature or feature.ref != design.feature_ref:
+        return ()
+    eligible = _independent(feature)
+    return tuple(case for case in cases if case.vector and case.vector.objective in eligible)
 
 
 def _classify(feature: Feature, proposal: Proposal) -> tuple:
@@ -149,16 +188,19 @@ def _classify(feature: Feature, proposal: Proposal) -> tuple:
 async def design(feature: Feature, designer: Designer, *, attempts: int | None = None, timeout: int = 120) -> Design:
     if (attempts is not None and (type(attempts) is not int or attempts < 1)) or not 1 <= timeout <= 600:
         raise rejected("DESIGN_LIMIT")
+    inputs = _snapshot(feature)
+    if not any(s.kind in {"requirement", "contract"} and not s.unavailable for s in inputs.sources):
+        raise rejected("INCOMPLETE_SOURCES")
     feedback = None
     history: list[str] = []
     try:
         async with asyncio.timeout(timeout):
-            analysis = await designer.analyze(feature)
+            analysis = await designer.analyze(inputs)
             _complete(feature, analysis)
             previous_gaps = None
             for iteration in count(1):
                 await asyncio.sleep(0)
-                proposal = await designer.propose(feature, analysis, feedback)
+                proposal = await designer.propose(inputs, analysis, feedback)
                 gaps = review(feature, analysis, proposal)
                 refinable = any(
                     g.reason
@@ -206,7 +248,7 @@ class TableDesigner:
     """Offline reference designer for structured acceptance tables. Never infers an oracle from a diff."""
 
     async def analyze(self, feature: Feature) -> Analysis:
-        changes = [s for s in feature.sources if s.kind == "change"]
+        changes = [s for s in feature.sources if s.kind == "change" and not s.unavailable]
         targets = {obj.source for obj in feature.objectives}
         return Analysis(
             summary=(" ".join(s.excerpt for s in changes) or "No change evidence supplied")[:500],
@@ -220,7 +262,7 @@ class TableDesigner:
                     priority="high",
                 )
                 for s in feature.sources
-                if s.kind == "requirement" or s.ref in targets
+                if not s.unavailable and (s.kind == "requirement" or s.ref in targets)
             ),
             questions=(),
         )
@@ -231,6 +273,8 @@ class TableDesigner:
         cases = []
         rules = {r.source: r for r in analysis.requirements}
         for obj in feature.objectives:
+            if obj.source not in rules:
+                continue
             for vector in vectors(obj):
                 if len(cases) == MAX_CASES:
                     raise rejected("DESIGN_SPACE_LIMIT")
@@ -254,4 +298,6 @@ class TableDesigner:
                         vector=vector,
                     )
                 )
+        if not cases:
+            raise rejected("INCOMPLETE_SOURCES")
         return Proposal(cases=tuple(cases))

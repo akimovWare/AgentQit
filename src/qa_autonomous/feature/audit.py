@@ -6,7 +6,7 @@ from typing import Literal, Self
 
 from pydantic import Field, TypeAdapter, model_validator
 
-from qa_autonomous.sdk.design import Fingerprint, Gap, Requirement, Source
+from qa_autonomous.sdk.design import Fingerprint, Gap, Requirement, Source, SourcePins
 from qa_autonomous.sdk.messages import (
     Id,
     Message,
@@ -40,6 +40,7 @@ class Target(Message):
     expectation: Text | None = None
     mandatory: bool = True
     prerequisites: tuple[Id, ...] = ()
+    source_pins: SourcePins = Field(default=(), exclude_if=lambda pins: not pins)
 
 
 class Evidence(Message):
@@ -115,6 +116,7 @@ class Report(Message):
                 if previous.stage == "audit" and step.stage != "report":
                     lines.append(f"Revisit {step.stage}: {step.reason} {' '.join(step.targets)}")
         versions = {s.ref: s.revision for s in self.sources}
+        lines.extend(f"Unavailable {s.ref}@{s.revision} / {s.unavailable}" for s in self.sources if s.unavailable)
         for c in self.criteria:
             lines.append(f"{c.name} [{c.source}@{versions.get(c.source, '?')}] {c.behavior}")
             lines.append(f"  Risk: {c.risk}")
@@ -213,26 +215,57 @@ class Audit(Message):
         source = criterion and next((s for s in self.sources if s.ref == criterion.source), None)
         if (
             not source
+            or source.unavailable
             or source.kind not in ("requirement", "contract")
             or (source.ref, source.revision) not in self.pins
         ):
             return None
-        return digest([self.context, digest(source), criterion.behavior, digest(target)])
+        if target.source_pins:
+            pins = set(target.source_pins)
+            inputs = [
+                s for s in self.sources if (s.ref, s.revision) in pins and s.excerpt.strip() and not s.unavailable
+            ]
+            if (
+                (source.ref, source.revision) not in pins
+                or not pins.issubset(self.pins)
+                or len(inputs) != len(pins)
+                or not any(s.kind == "change" for s in inputs)
+            ):
+                return None
+            context = digest(
+                [self.run, self.task, self.plan_ref, self.revision, self.build, sorted(map(digest, inputs))]
+            )
+        else:
+            if any(s.unavailable for s in self.sources):
+                return None
+            context = self.context
+        return digest([context, digest(source), criterion.behavior, digest(target)])
 
     def record(self, fact: Evidence) -> Self:
         if fact.scope != self.scope(fact.check):
             raise rejected("EVIDENCE_SCOPE_MISMATCH")
+        previous = None
         for prior in self.facts:
             if prior == fact:
                 return self
             if set(prior.refs).intersection(fact.refs):
                 raise rejected("DUPLICATE_EVIDENCE")
-            if prior.scope == fact.scope and fact.observed_at < prior.observed_at:
-                return self
+            if prior.scope == fact.scope:
+                if fact.observed_at < prior.observed_at:
+                    return self
+                if prior.refs[0] not in self.retired:
+                    previous = prior
         if any(fact.check in c.affected and fact.observed_at <= c.at for c in self.challenges):
             return self
+        repeated = (
+            previous
+            and previous.verdict == fact.verdict == "PASS"
+            and previous.valid_until > fact.observed_at
+            and previous.substantive
+            and (previous.expected, previous.actual) == (fact.expected, fact.actual)
+        )
         exploration = self.exploration
-        if exploration and exploration.startswith("Skipped:"):
+        if exploration and exploration.startswith("Skipped:") and not repeated:
             exploration = None
         return self.model_copy(update={"facts": (*self.facts, fact), "exploration": exploration})
 
@@ -285,12 +318,24 @@ class Audit(Message):
         active = {plan._scope(t.check) for t in plan.targets}
         retired = tuple(f.refs[0] for f in self.facts if f.scope not in active or f.refs[0] in self.retired)
         gaps = list(plan.gaps)
+        if self.task and self.task == plan.task and self.revision == plan.revision:
+            # Dropping an outstanding source from the next snapshot is not a resolution.
+            owed = {g.ref for g in self.gaps if g.reason in {"unavailable_source", "unverified_source"}}
+            present = {s.ref for s in plan.sources if s.unavailable or (s.ref, s.revision) in plan.pins}
+            for ref in sorted(owed - present):
+                gap = Gap(reason="unverified_source", ref=ref)
+                if gap not in gaps:
+                    gaps.append(gap)
         if same:
             remaining = {t.check for t in plan.targets if t.mandatory}
             required = {t.check for t in self.targets if t.mandatory}
             required.update(g.ref for g in self.gaps if g.reason == "MISSING_MANDATORY_CHECK")
             gaps.extend(Gap(reason="MISSING_MANDATORY_CHECK", ref=k) for k in sorted(required - remaining))
         exploration = self.exploration if same and set(plan.sources) == set(self.sources) else None
+        # A scoped exploration survives the return of an unrelated source.
+        scoped = {t.check for t in plan.targets if t.source_pins}
+        if any(f.check in scoped and self._explored(f.refs[0]) for f in self.facts):
+            exploration = self.exploration
         if any(self._explored(ref) for ref in retired):
             exploration = None
         if (
@@ -357,15 +402,24 @@ class Audit(Message):
         return required
 
     def _grounding(self) -> Step | None:
-        sources = {s.ref: s for s in self.sources if s.excerpt.strip()}
+        deferred = {g.ref for g in self.gaps if g.reason == "unavailable_source"}
+        sources = {s.ref: s for s in self.sources if s.excerpt.strip() or (s.unavailable and s.ref in deferred)}
         missing = tuple(k for k, v in self.pins if k not in sources or sources[k].revision != v)
-        if missing or not self.pins or any(g.reason in {"incomplete_sources", "unverified_source"} for g in self.gaps):
+        missing += tuple(
+            s.ref for s in self.sources if s.unavailable and s.ref not in deferred and s.ref not in missing
+        )
+        missing += tuple(g.ref for g in self.gaps if g.reason == "unverified_source" and g.ref not in missing)
+        if missing or not self.pins or any(g.reason == "incomplete_sources" for g in self.gaps):
             return Step(stage="sources", reason="Verify missing or changed source revisions", targets=missing)
-        anchored = {k for k, _ in self.pins if sources[k].kind in ("requirement", "contract")}
+        anchored = {
+            k for k, _ in self.pins if not sources[k].unavailable and sources[k].kind in ("requirement", "contract")
+        }
         uncovered = tuple(
             k
             for k, _ in self.pins
-            if sources[k].kind == "requirement" and not any(c.source == k for c in self.criteria)
+            if not sources[k].unavailable
+            and sources[k].kind == "requirement"
+            and not any(c.source == k for c in self.criteria)
         )
         if (
             uncovered

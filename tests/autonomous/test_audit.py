@@ -347,7 +347,13 @@ def test_skip_requires_current_complete_evidence_and_cannot_be_banked():
     assert skipped.next(NOW).stage == "audit"
     assert skipped.report(NOW, stop="AUDIT_UNAVAILABLE").verdict == "INCONCLUSIVE"
     assert skipped.report(NOW).verdict == "PASS"
-    assert skipped.record(evidence("one", "new")).next(NOW).stage == "explore"
+    repeated = skipped.record(evidence("one", "new"))
+    assert repeated.next(NOW).stage == "audit" and repeated.report(NOW).verdict == "PASS"
+    assert len(repeated.facts) == 3 and repeated.exploration == skipped.exploration
+    assert repeated.record(evidence("one", "different", actual="other")).next(NOW).stage == "explore"
+    assert repeated.record(evidence("one", "disputed", "INCONCLUSIVE")).exploration is None
+    expired = evidence("one", "later", observed_at=LATER, valid_until="2026-03-16T00:01:00Z")
+    assert repeated.record(expired).exploration is None
 
 
 @pytest.mark.parametrize("linked", [True, False])
