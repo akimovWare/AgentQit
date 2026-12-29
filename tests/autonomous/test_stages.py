@@ -619,3 +619,23 @@ def test_a_final_unplanned_finding_always_reaches_review_without_a_new_read():
     state = view(start, closed, claim, budget=0, active="execute", has_plan=False, required=(), design_ready=False)
     turn = state.advance(state.decide(()), classify=True)
     assert turn.review_required and turn.next.stage == "audit" and not turn.next.targets
+
+
+def test_requested_reread_requires_a_new_receipt_without_withdrawing_an_independent_check():
+    receipt = READ.model_copy(update={"order": 1, "turn": 1, "verifies": ("A", "B")})
+    done = StageEvent(stage="execute", status="completed", order=2, turn=1, revision="v1", reason="Both checked")
+    detail = READ.model_copy(update={"order": 3, "ref": "detail", "role": "context"})
+    history = receipt, done, detail
+    state = view(*history, active=None, required=("A", "B"))
+    request = Proposal(stage="execute", check="A", action="revisit", ref="detail")
+    returned = state.advance(state.propose(request))
+    assert returned.next.targets == ("A",)
+    history += returned.events
+    pending = view(*history, active=None, required=("A", "B"))
+    assert not pending.propose(COMPLETE).accepted
+    assert not pending.propose(SKIP).accepted
+    assert pending.advance(pending.decide(())).next.targets == ("A",)
+    assert pending.progress.passed == ("B",)
+    fresh = READ.model_copy(update={"order": 5, "turn": 4, "ref": "again"})
+    after = view(*history, fresh, active=None, turn=4, required=("A", "B"))
+    assert after.next().stage == "explore" and after.progress.passed == ("A", "B")

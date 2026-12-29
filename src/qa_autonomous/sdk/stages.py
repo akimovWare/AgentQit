@@ -148,11 +148,10 @@ class State:
         if self.active == "explore" and self.work.pending_actions and not self._new_question:
             return Step(stage="explore", reason="Await the exploratory observations")
         current = self.latest.get(self.active)
-        # A return needs a verification later than the accepted decision.
         if (
             current
             and current.status == "reopened"
-            and (current.stage != "execute" or self.verified.get(current.check, 0) <= current.order)
+            and (current.stage != "execute" or current.check not in self.verified)
         ):
             return current.step()
         if current and current.status == "active" and current.stage == step.stage and current.check in step.targets:
@@ -499,7 +498,7 @@ def _fold(events, revision: str, budget: int, work: Work, previous: State | None
     position = previous.position if previous else 0
     turn = work.turn if previous else 0
     observations = previous.observations if previous else {}
-    verified = {}
+    verified = dict(previous.verified) if previous else {}
     seen = set()
     for event in events:
         if (
@@ -530,6 +529,9 @@ def _fold(events, revision: str, budget: int, work: Work, previous: State | None
                 continue
             event.verify_reference(observations, latest.get(event.stage))
             latest[event.stage] = event
+            # A requested reread withdraws credit only on this check. A clarification does not.
+            if event.stage == "execute" and event.status == "reopened":
+                verified.pop(event.check, None)
             if event.status in {"resumed", "reopened"}:
                 resumed[event.stage] = event.order
             if event.status in {"active", "reopened", "resumed"}:
@@ -543,7 +545,7 @@ def _fold(events, revision: str, budget: int, work: Work, previous: State | None
         position,
         active,
         previous.observations if previous else MappingProxyType(observations),
-        previous.verified if previous else MappingProxyType(verified),
+        MappingProxyType(verified),
         MappingProxyType(latest),
         MappingProxyType(resumed),
         frozenset(facts_only),
