@@ -1,0 +1,376 @@
+"""A proposal selects work. Only a verified observation and the host can close it."""
+
+import asyncio
+from pathlib import Path
+from runpy import run_path
+
+import pytest
+from pydantic import ValidationError
+
+from qa_autonomous.feature.audit import Audit, Evidence, Target
+from qa_autonomous.feature.workflow import Basis, Objection, Proposal, Review, Workflow, fresh_bases, fresh_basis
+from qa_autonomous.sdk.design import Requirement, Source
+from qa_autonomous.sdk.messages import digest
+from qa_runtime.errors import RuntimeFailure
+from qa_runtime.evidence import RunStore
+
+NOW = "2026-03-16T00:00:10Z"
+LATER = "2026-03-16T00:00:15Z"
+END = "2026-03-16T00:00:20Z"
+RULE = Source(ref="rule", kind="requirement", revision="v1", excerpt="Keep reserved seats.")
+PLAN = Audit(
+    run="sample",
+    revision="v1",
+    build="b1",
+    pins=(("rule", "v1"),),
+    sources=(RULE,),
+    criteria=(Requirement(name="hold", source="rule", behavior=RULE.excerpt, priority="high", risk="Double booking"),),
+    targets=tuple(
+        Target(check=k, criterion="hold", subject=f"seat-{k}", operation="seat.read", binding=digest(k))
+        for k in ("A", "B")
+    ),
+)
+
+
+def fact(check, ref, **changes):
+    values = dict(
+        check=check,
+        refs=(ref,),
+        scope=PLAN.scope(check),
+        observed_at=NOW,
+        valid_until=END,
+        verdict="PASS",
+        expected="held",
+        actual="held",
+        reason="Observed",
+    )
+    return Evidence(**(values | changes))
+
+
+READY = PLAN.record(fact("A", "a")).record(fact("B", "b"))
+SKIPPED = READY.skip_exploration("Only one reader is exposed.", NOW)
+FLOW = Workflow(audit=SKIPPED, budget=8)
+F = Basis(kind="fact", ref="F", check="A", revision="v1", order=3, eligible=True)
+Q = "Does the other reader agree?"
+
+
+def resume(flow):
+    return Workflow.model_validate_json(flow.model_dump_json())
+
+
+def proposal(ref, check="A"):
+    return Proposal(stage="explore", check=check, ref=ref)
+
+
+def denied(flow, request, now=NOW):
+    with pytest.raises(RuntimeFailure) as error:
+        flow.propose(request, now)
+    return error.value.code
+
+
+async def approve(screen):
+    return Review(snapshot=digest(screen), decision="approve")
+
+
+def test_public_selector_is_strict_and_rejects_duplicate_references_in_either_order():
+    options = dict(check="A", revision="v1", after=2)
+    question = F.model_copy(update={"kind": "question", "ref": "Q", "order": 5})
+    assert fresh_bases((question, F), **options) == ("F", "Q")
+    assert fresh_basis("F", iter((F, question)), **options)
+    for change in (
+        {"after": None},
+        {"after": 3},
+        {"after": 4},
+        {"revision": "v2"},
+        {"check": "B"},
+        {"check": None},
+        {"used": ("F",)},
+    ):
+        assert not fresh_basis("F", (F,), **(options | change))
+    for other in ({"order": 1}, {"order": 6}, {"eligible": False}, {"check": "B"}, {"kind": "question"}):
+        duplicate = F.model_copy(update=other)
+        for events in ((F, duplicate, question), (duplicate, F, question)):
+            assert fresh_bases(events, **options) == ("Q",)
+            assert not fresh_basis("F", events, **options)
+    for closed in (question, F):
+        assert not fresh_basis(closed.ref, (closed.model_copy(update={"eligible": False}),), **options)
+    general = F.model_copy(update={"check": None})
+    assert fresh_basis("F", (general,), check=None, revision="v1", after=2)
+    assert not fresh_basis("F", (general,), **options)
+
+
+@pytest.mark.parametrize("check", ["A", None])
+def test_context_reopens_once_only_and_rejection_does_not_move_the_boundary(check):
+    flow = resume(FLOW.context(F.model_copy(update={"check": check, "order": 8})))
+    assert flow.bases(check, NOW) == ("F",)
+    for invalid in (
+        proposal("a", check),
+        proposal("unknown", check),
+        proposal(None, check),
+        proposal("F", "B"),
+        proposal("F", "A" if check is None else None),
+    ):
+        assert denied(flow, invalid) == "FRESH_BASIS_REQUIRED"
+    flow, step = flow.propose(proposal("F", check), NOW)
+    assert step.stage == "explore" and step.targets == (() if check is None else ("A",))
+    assert flow.report(NOW).verdict == "INCONCLUSIVE" and flow.report(NOW).exploration is None
+    assert denied(resume(flow), proposal("F", check)) == "FRESH_BASIS_REQUIRED"
+    done = flow.update(flow.audit.skip_exploration("No further bound readers.", NOW), NOW)
+    assert denied(resume(done), proposal("F", check)) == "FRESH_BASIS_REQUIRED"
+    with pytest.raises(RuntimeFailure):
+        done.context(F.model_copy(update={"order": 12}))
+
+
+@pytest.mark.parametrize(
+    "change", [{"ref": "a"}, {"eligible": False}, {"revision": "v2"}, {"order": 1}, {"kind": "question"}]
+)
+def test_host_context_must_be_new_admitted_and_distinct_from_observations(change):
+    with pytest.raises(RuntimeFailure):
+        FLOW.context(F.model_copy(update=change))
+
+
+@pytest.mark.parametrize("check", ["A", None])
+def test_open_risk_is_progress_and_only_its_observation_can_answer_it(check):
+    flow = resume(FLOW.discover(check, Q, NOW))
+    (ref,) = flow.bases(check, NOW)
+    flow, step = flow.propose(proposal(ref, check), NOW)
+    report = flow.report(NOW)
+    assert step.stage == "explore" and report.questions == (Q,) and report.verdict == "INCONCLUSIVE"
+    assert report.exploration is None and report.history == READY.facts
+    assert report.steps[-1].reason == Q
+    with pytest.raises(RuntimeFailure):
+        flow.discover(check, "  " + Q.upper(), NOW)
+    with pytest.raises(RuntimeFailure):
+        flow.audit.skip_exploration("Ignore question", NOW)
+    opened = flow.discover("B", "Does a refresh help?", NOW)
+    assert opened.report(NOW).questions == (Q, "Does a refresh help?")
+    unrelated = opened.audit.explore("Does a refresh help?", fact("B", "another"), NOW)
+    followup = resume(opened.update(unrelated, NOW))
+    assert followup.report(NOW).questions == (Q,)
+    assert followup.report(NOW).verdict == "INCONCLUSIVE"
+    answer = followup.audit.explore(Q, fact("A", "probe", observed_at=LATER), LATER)
+    done = resume(followup.update(answer, LATER))
+    assert not done.report(LATER).questions and done.report(LATER).verdict == "PASS"
+    assert denied(done, proposal(ref, check), LATER) == "FRESH_BASIS_REQUIRED"
+
+
+def test_revised_plan_wrong_check_and_dispute_cannot_erase_a_question():
+    flow = FLOW.discover("A", Q, NOW)
+    flow = flow.update(flow.audit.revised(PLAN), NOW)
+    other = flow.update(flow.audit.explore(Q, fact("B", "other"), NOW), NOW)
+    disputed = other.update(other.audit.explore(Q, fact("A", "weak", verdict="INCONCLUSIVE"), NOW), NOW)
+    assert disputed.report(NOW).questions == (Q,) and disputed.report(NOW).verdict == "INCONCLUSIVE"
+
+
+def test_new_relevant_reading_can_reopen_but_an_unverified_or_expired_one_cannot():
+    changed = fact("A", "changed", actual="held-until-close", observed_at=LATER)
+    flow = resume(FLOW.update(SKIPPED.record(changed), LATER))
+    assert flow.bases("A", LATER) == ("changed",)
+    assert denied(flow, proposal("changed", "B"), LATER) == "FRESH_BASIS_REQUIRED"
+    assert denied(flow, proposal("changed"), END) == "FRESH_BASIS_REQUIRED"
+    flow, step = flow.propose(proposal("changed"), LATER)
+    assert step.targets == ("A",) and not flow.bases("A", LATER)
+    for update in ({"actual": None}, {"verdict": "INCONCLUSIVE"}, {"observed_at": LATER}):
+        pending = FLOW.update(SKIPPED.record(fact("A", "new", **update)), NOW)
+        assert not pending.bases("A", NOW)
+
+
+def test_current_graph_and_budget_are_host_owned():
+    flow = Workflow(audit=PLAN, budget=2)
+    assert denied(flow, proposal(None)) == "STEP_NOT_AVAILABLE"
+    assert denied(flow, Proposal(stage="execute", check="unknown")) == "STEP_NOT_AVAILABLE"
+    flow, step = flow.propose(Proposal(stage="execute", check="A"), NOW)
+    assert step.targets == ("A",)
+    for stage in ("audit", "report"):
+        assert denied(flow, Proposal(stage=stage, check=None)) == "HOST_DECISION_REQUIRED"
+    for extra in (
+        {"verdict": "PASS"},
+        {"order": 3},
+        {"eligible": True},
+        {"operation": "seat.write"},
+        {"approved": True},
+    ):
+        with pytest.raises(ValidationError):
+            Proposal(stage="explore", check="A", **extra)
+    exhausted = Workflow(audit=SKIPPED, budget=0)
+    assert exhausted.propose(proposal("a"), NOW)[1].stage == "report"
+    assert exhausted.report(NOW).stop == "BUDGET_EXHAUSTED"
+    assert exhausted.report(NOW).verdict == "INCONCLUSIVE"
+    assert FLOW.report(NOW) == SKIPPED.report(NOW)
+
+
+@pytest.mark.anyio
+async def test_equivalent_receipt_keeps_history_and_expiry_without_another_request():
+    calls = []
+
+    async def reviewer(screen):
+        calls.append(screen)
+        return await approve(screen)
+
+    approved = await FLOW.review(reviewer, clock=lambda: NOW)
+    assert len(calls) == 1 and calls[0].stop == "REVIEW_INCOMPLETE"
+    extra = fact("A", "receipt", observed_at=LATER)
+    flow = resume(approved.update(SKIPPED.record(extra), LATER))
+    assert flow.report(LATER).history == (*READY.facts, extra)
+    assert flow.report(LATER).verdict == "PASS" and flow.next(LATER).stage == "report"
+    assert not flow.bases("A", LATER)
+    assert await flow.review(reviewer, clock=lambda: LATER) == flow and len(calls) == 1
+    assert flow.report(END).verdict == "INCONCLUSIVE"
+
+
+@pytest.mark.anyio
+async def test_changed_window_binding_or_outcome_requires_new_review():
+    approved = await FLOW.review(approve, clock=lambda: NOW)
+    for changes in (
+        {"valid_until": LATER},
+        {"expected": "sold"},
+        {"actual": "sold"},
+        {"reason": "Revised"},
+        {"verdict": "INCONCLUSIVE"},
+        {"verdict": "FAIL", "actual": "sold"},
+    ):
+        current = approved.update(SKIPPED.record(fact("A", "changed", **changes)), NOW)
+        assert current.report(NOW).stop == "REVIEW_INCOMPLETE"
+        assert current.report(NOW).verdict == ("FAIL" if changes.get("verdict") == "FAIL" else "INCONCLUSIVE")
+    for changes in (
+        {"revision": "v2"},
+        {"build": "b2"},
+        {"targets": (PLAN.targets[0].model_copy(update={"subject": "other"}), PLAN.targets[1])},
+    ):
+        revised = SKIPPED.revised(PLAN.model_copy(update=changes))
+        fresh = revised.record(fact("A", "fresh", scope=revised.scope("A")))
+        updated = approved.update(fresh, NOW)
+        assert updated.report(NOW).verdict == "INCONCLUSIVE" and updated.bases("A", NOW) == ("fresh",)
+    with pytest.raises(RuntimeFailure):
+        approved.update(PLAN, NOW)
+
+
+@pytest.mark.anyio
+async def test_review_challenge_needs_later_read_and_current_approval_after_restart():
+    async def challenge(screen):
+        return Review(snapshot=digest(screen), decision=Objection(check="A", ref="a", reason="Cached response"))
+
+    flow = Workflow(audit=SKIPPED, budget=5, independent=True)
+    assert flow.report(NOW).stop == "REVIEW_INCOMPLETE" and flow.next(NOW).stage == "audit"
+    old = await approve(flow.report(NOW))
+    challenged = resume(await flow.review(challenge, clock=lambda: NOW))
+    assert challenged.next(NOW).targets == ("A",)
+    assert challenged.report(NOW).checks[1] == SKIPPED.report(NOW).checks[1]
+    assert challenged.update(challenged.audit.record(fact("A", "early")), NOW) == challenged
+    assert await challenged.review(approve, clock=lambda: NOW) == challenged
+    observed = challenged.audit.record(fact("A", "fresh", observed_at=LATER))
+    current = resume(challenged.update(observed, LATER))
+    assert current.bases("A", LATER) == ("fresh",)
+    current = current.update(current.audit.skip_exploration("Only one reader.", LATER), LATER)
+
+    async def stale(screen):
+        return old
+
+    blocked = await current.review(stale, clock=lambda: LATER)
+    assert blocked.report(LATER).verdict == "INCONCLUSIVE" and blocked.report(LATER).stop == "REVIEW_INCOMPLETE"
+    final = resume(await blocked.review(approve, clock=lambda: LATER))
+    assert final.report(LATER).verdict == "PASS" and final.report(LATER).checks[1] == SKIPPED.report(NOW).checks[1]
+
+
+@pytest.mark.anyio
+async def test_timeout_unavailable_invalid_objection_and_expiry_fail_closed_without_hiding_failure():
+    async def slow(screen):
+        await asyncio.Event().wait()
+
+    async def offline(screen):
+        raise OSError("provider unavailable")
+
+    async def missing(screen):
+        return None
+
+    async def wrong(screen):
+        return Review(snapshot=digest(screen), decision=Objection(check="A", ref="b", reason="Other record"))
+
+    failed = PLAN.record(fact("A", "defect", verdict="FAIL", actual="free")).record(fact("B", "bad", verdict="FAIL"))
+    for audit, verdict in ((failed, "FAIL"), (SKIPPED, "INCONCLUSIVE")):
+        for reviewer in (slow, offline, missing, wrong):
+            flow = await Workflow(audit=audit, budget=5).review(reviewer, clock=lambda: NOW, timeout=0.01)
+            assert flow.report(NOW).stop == "REVIEW_INCOMPLETE" and flow.report(NOW).verdict == verdict
+    times = iter((NOW, END))
+    expired = await FLOW.review(approve, clock=lambda: next(times))
+    assert expired.approved is None and expired.report(END).verdict == "INCONCLUSIVE"
+
+
+@pytest.mark.anyio
+async def test_demo_calls_a_real_auditor_on_verified_journal_views(tmp_path, monkeypatch):
+    directory = Path(__file__).parents[2] / "examples/autonomous"
+    monkeypatch.syspath_prepend(str(directory))
+    demo = run_path(str(directory / "review_cycle.py"))
+    screens = []
+
+    async def provider(screen):
+        screens.append(screen)
+        return await demo["reviewer"](screen)
+
+    report = await demo["run"](tmp_path, provider)
+    assert len(screens) == 2 and all(view.stop == "REVIEW_INCOMPLETE" for view in screens)
+    assert report.verdict == "PASS" and report.checks[1] == screens[0].checks[1]
+    assert report.checks[0].evidence != screens[0].checks[0].evidence
+    assert {digest(row.payload()) for row in RunStore(tmp_path).records()} == {
+        r for f in report.history for r in f.refs
+    }
+
+
+@pytest.mark.parametrize("check", ["A", None])
+@pytest.mark.parametrize("kind", ["fact", "question"])
+def test_a_basis_can_reopen_each_visited_stage_once_even_after_resume(check, kind):
+    flow = FLOW.context(F.model_copy(update={"check": check})) if kind == "fact" else FLOW.discover(check, Q, NOW)
+    (ref,) = flow.bases(check, NOW)
+    explore = proposal(ref, check)
+    design = Proposal(stage="design", check=check, ref=ref)
+    flow, step = flow.propose(explore, NOW)
+    assert step.stage == "explore" and not flow.bases(check, NOW)
+    assert denied(resume(flow), explore) == "FRESH_BASIS_REQUIRED"
+    assert flow.bases(check, NOW, stage="design") == (ref,)
+    flow, step = resume(flow).propose(design, NOW)
+    assert step.stage == "design" and flow.budget == FLOW.budget - 2
+    assert flow.report(NOW).verdict == "INCONCLUSIVE"
+    for request in (explore, design):
+        assert not flow.bases(check, NOW, stage=request.stage)
+        assert denied(resume(flow), request) == "FRESH_BASIS_REQUIRED"
+    if kind == "question":
+        assert flow.report(NOW).questions == (Q,)
+        with pytest.raises(RuntimeFailure):
+            flow.discover(check, Q, NOW)
+
+
+def test_new_risk_during_first_exploration_needs_no_fabricated_observation():
+    flow = Workflow(audit=READY, budget=3)
+    flow, step = flow.propose(proposal(None), NOW)
+    assert step.stage == "explore"
+    flow = flow.discover(None, Q, NOW)
+    assert flow.report(NOW).history == READY.facts
+    assert flow.report(NOW).questions == (Q,) and flow.report(NOW).verdict == "INCONCLUSIVE"
+    (ref,) = flow.bases(None, NOW)
+    flow, _ = resume(flow).propose(proposal(ref, None), NOW)
+    exhausted, _ = flow.propose(Proposal(stage="design", check=None, ref=ref), NOW)
+    assert resume(exhausted).next(NOW).stage == "report"
+    assert exhausted.report(NOW).stop == "BUDGET_EXHAUSTED"
+    assert exhausted.report(NOW).questions == (Q,)
+
+
+@pytest.mark.anyio
+async def test_batch_of_equivalent_readings_and_changed_prerequisite_order():
+    approved = await FLOW.review(approve, clock=lambda: NOW)
+    batch = SKIPPED.record(fact("A", "again-a", observed_at=LATER)).record(fact("B", "again-b", observed_at=LATER))
+    same = approved.update(batch, LATER)
+    assert same.report(LATER).verdict == "PASS" and len(same.report(LATER).history) == 4
+    dependent = PLAN.targets[1].model_copy(update={"prerequisites": ("A",)})
+    plan = PLAN.model_copy(update={"targets": (PLAN.targets[0], dependent)})
+    bound = plan.record(fact("A", "first")).record(fact("B", "linked", scope=plan.scope("B")))
+    ready = bound.skip_exploration("One supported reader.", NOW)
+    approved = await Workflow(audit=ready, budget=3).review(approve, clock=lambda: NOW)
+    late = approved.update(ready.record(fact("A", "late", observed_at=LATER)), LATER)
+    assert late.report(LATER).checks[1].reason == "UNMET_DEPENDENCY"
+    assert late.report(LATER).verdict == "INCONCLUSIVE" and late.approved is None
+
+
+def test_reverting_an_observation_is_new_information_after_a_change():
+    first = FLOW.update(SKIPPED.record(fact("A", "changed", actual="locked")), NOW)
+    restored = first.update(first.audit.record(fact("A", "restored", observed_at=LATER)), LATER)
+    assert restored.bases("A", LATER) == ("restored",)
