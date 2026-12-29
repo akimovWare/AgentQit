@@ -117,8 +117,9 @@ visible. A generic stop leaves an uncovered requirement at `design`.
 
 The experimental Python method `skip_exploration(reason, now)` now requires
 the host's current UTC timestamp. It raises `EXPLORATION_NOT_READY` unless
-review offers exploration with current, conclusive mandatory evidence and
-no open questions or gaps. New evidence or a reopened question invalidates
+review offers exploration with a current pass for every mandatory check and
+no open questions or gaps. A confirmed mandatory failure prevents a skip
+even when another check passed. A recorded inconclusive probe remains open. New evidence or a reopened question invalidates
 a previous skip. After an accepted skip, call `next(now)` and perform the
 audit. With incomplete coverage, explore using a fresh verified reading or
 stop with a reason such as `report(now, stop="NEEDS_DECISION")`.

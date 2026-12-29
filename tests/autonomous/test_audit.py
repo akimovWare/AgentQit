@@ -256,7 +256,7 @@ def test_reordered_sources_cannot_hide_a_dropped_failure():
     change = Source(ref="change", kind="change", revision="v4", excerpt="Seat selection changed.")
     plan = PLAN.model_copy(update={"sources": (RULE, change), "pins": (*PLAN.pins, ("change", "v4"))})
     failed = plan.record(evidence("one", "bad", "FAIL", scope=plan.scope("one")))
-    done = failed.record(evidence("two", "good", scope=plan.scope("two"))).skip_exploration("Offline scope", NOW)
+    done = failed.record(evidence("two", "good", scope=plan.scope("two")))
     reversed_plan = plan.model_copy(update={"sources": (change, RULE), "pins": tuple(reversed(plan.pins))})
     assert done.revised(reversed_plan).report(NOW).verdict == "FAIL"
     dropped = done.revised(reversed_plan.model_copy(update={"targets": TARGETS[1:]}))
@@ -462,3 +462,29 @@ def test_challenge_cannot_erase_failure_or_resurrect_a_redundant_pass():
         with pytest.raises(RuntimeFailure):
             failed.challenge("one", ref, "Review requested", NOW)
     assert failed.report(NOW).verdict == "FAIL"
+
+
+def test_mixed_mandatory_failure_and_pass_cannot_skip_exploration():
+    failed = PLAN.record(evidence("one", "first", "FAIL", refs=("first", "repeat")))
+    mixed = failed.record(evidence("two", "second"))
+    assert mixed.next(NOW).stage == mixed.review(NOW).stage == "explore"
+    with pytest.raises(RuntimeFailure) as error:
+        mixed.skip_exploration("No additional risk", NOW)
+    assert error.value.code == "EXPLORATION_NOT_READY"
+    assert mixed.report(NOW, stop="INVESTIGATION_BLOCKED").verdict == "FAIL"
+    explored = mixed.explore("Does a separate reader agree?", evidence("two", "probe"), NOW)
+    assert explored.next(NOW).stage == "audit" and explored.review(NOW).stage == "report"
+    assert explored.report(NOW).verdict == "FAIL"
+
+
+def test_inconclusive_adjacent_observation_cannot_close_a_passing_feature():
+    optional = TARGETS[1].model_copy(update={"mandatory": False})
+    plan = PLAN.model_copy(update={"targets": (TARGETS[0], optional)})
+    ready = plan.record(evidence("one", "first"))
+    conflict = evidence("two", "risk", "INCONCLUSIVE", scope=plan.scope("two"))
+    checked = ready.explore("Does the other channel agree?", conflict, NOW)
+    assert checked.next(NOW).stage == "audit"
+    assert checked.review(NOW).targets == ("two",)
+    assert checked.report(NOW).verdict == "INCONCLUSIVE"
+    with pytest.raises(RuntimeFailure):
+        ready.record(conflict).skip_exploration("No additional risk", NOW)

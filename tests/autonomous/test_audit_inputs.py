@@ -735,3 +735,26 @@ async def test_bad_binding_is_local_and_never_accepted_as_a_read(feature_task):
     assert len(host.store.records()) == 1 and checked.facts[0].check == good.name
     assert checked.report(utc_now()).verdict == "INCONCLUSIVE"
     assert checked.next(utc_now()).stage == "explore"
+
+
+@pytest.mark.anyio
+async def test_two_confirmed_mismatches_and_an_independent_pass_forbid_skip(feature_task):
+    agent, host, initial = feature_task
+    host.reproduce = True
+    task = await agent.inspect(initial.feature.key)
+    audit = host.audit = from_feature(
+        task,
+        run="trial",
+        build=EXAMPLE["BUILD"],
+        pins=EXAMPLE["PINS"],
+        subjects={t.check: t.subject for t in host.audit.targets},
+    )
+    result = (await agent.execute(audit.run, task, observe=audit.next(utc_now()).targets)).result
+    now = utc_now()
+    captured = collect(audit, task, result, oracle=host.oracle, verify=host.verify, now=now)
+    good, bad = captured.facts
+    assert good.verdict == "PASS" and bad.verdict == "FAIL" and len(bad.refs) == 2
+    assert len(host.store.records()) == 3
+    with pytest.raises(RuntimeFailure):
+        captured.skip_exploration("No additional risk", now)
+    assert captured.report(now, stop="AUDIT_UNAVAILABLE").verdict == "FAIL"

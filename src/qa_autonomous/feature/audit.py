@@ -288,7 +288,9 @@ class Audit(Message):
         """A host can decline only an outstanding exploration after a complete, current review."""
         if not reason.strip() or len(reason) > 480:
             raise rejected("EXPLORATION_REASON_REQUIRED")
-        if self.review(now).stage != "explore":
+        if self.review(now).stage != "explore" or any(
+            row.target.mandatory and row.verdict != "PASS" for row in self._coverage(now)
+        ):
             raise rejected("EXPLORATION_NOT_READY")
         return self.model_copy(update={"exploration": f"Skipped: {reason}"})
 
@@ -432,7 +434,12 @@ class Audit(Message):
         if step := self._grounding() or self._planning():
             return step
         rows = self._coverage(now)
-        gaps = [r.target.check for r in rows if r.target.mandatory and r.verdict == "INCONCLUSIVE"]
+        # A recorded but inconclusive probe leaves a risk open. Unused optional checks do not.
+        gaps = [
+            r.target.check
+            for r in rows
+            if r.verdict == "INCONCLUSIVE" and (r.target.mandatory or r.evidence is not None)
+        ]
         gaps.extend(g.ref for g in self.gaps)
         if gaps:
             return Step(stage="design", reason="Resolve evidence gaps", targets=tuple(dict.fromkeys(gaps)))
