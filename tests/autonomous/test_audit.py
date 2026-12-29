@@ -380,3 +380,85 @@ def test_explained_empty_analysis_and_missing_input_remain_distinct():
     missing = START.report(NOW, stop=reason)
     assert missing.next.stage == "sources" and missing.verdict == "INCONCLUSIVE"
     assert missing.gaps == (Gap(ref="policy", reason="UNVERIFIED_SOURCE"),)
+
+
+def test_challenge_requires_a_newer_observation_and_a_second_audit_of_the_same_binding():
+    ready = passed().explore("Can the second seat be released?", evidence("two", "probe"), NOW)
+    original = ready.report(NOW)
+    assert original.verdict == "PASS"
+    assert "challenges" not in original.model_dump() and "challenges" not in ready.model_dump()
+    at = "2026-03-16T00:00:12Z"
+    later = "2026-03-16T00:00:14Z"
+    reason = "The observer was attached to a cached session."
+    reopened = ready.challenge("one", "first", reason, at)
+    assert reopened.scope("one") == ready.scope("one") and reopened.revision == ready.revision
+    assert reopened.next(at).stage == "execute" and reopened.next(at).targets == ("one",)
+    assert reopened.report(at).checks[1] == original.checks[1]
+    assert reopened.report(at).verdict == "INCONCLUSIVE"
+    assert reopened.record(ready.facts[0]) is reopened
+    for stale in (NOW, at):
+        assert reopened.record(evidence("one", "late-arrival", observed_at=stale)) is reopened
+    with pytest.raises(RuntimeFailure):
+        reopened.record(evidence("one", "first", observed_at=later))
+    with pytest.raises(RuntimeFailure):
+        reopened.challenge("one", "first", reason, at)
+    reopened = Audit.model_validate_json(reopened.model_dump_json()).revised(PLAN)
+    assert reopened.next(at).targets == ("one",)
+    confirmed = reopened.record(evidence("one", "fresh", observed_at=later))
+    assert confirmed.next(later).stage == "audit"
+    interrupted = confirmed.report(later, stop="AUDIT_UNAVAILABLE")
+    assert interrupted.verdict == "INCONCLUSIVE" and interrupted.stop == "AUDIT_UNAVAILABLE"
+    assert confirmed.review(later).stage == "report"
+    final = confirmed.report(later)
+    assert final.verdict == "PASS" and final.checks[0].evidence.refs == ("fresh",)
+    assert final.history[:-1] == original.history and original == ready.report(NOW)
+    assert final.challenges[0].reason == reason and reason in final.text()
+    assert Report.model_validate_json(final.model_dump_json()) == final
+
+
+@pytest.mark.parametrize(
+    ("check", "ref", "reason", "at"),
+    [
+        ("other", "first", "Wrong check", NOW),
+        ("one", "unknown", "Unknown reference", NOW),
+        ("one", "second", "Another subject", NOW),
+        ("one", "first", "   ", NOW),
+        ("one", "first", "Expired", LATER),
+        ("one", "first", "Future", EARLY),
+    ],
+)
+def test_invalid_objection_cannot_change_a_published_verdict(check, ref, reason, at):
+    ready = passed().skip_exploration("No further probe is authorized.", NOW)
+    original = ready.report(NOW)
+    with pytest.raises(RuntimeFailure):
+        ready.challenge(check, ref, reason, at)
+    assert ready.report(NOW) == original and original.verdict == "PASS"
+
+
+def test_challenge_retires_earlier_matches_and_transitive_dependents_only():
+    middle = TARGETS[1].model_copy(update={"prerequisites": ("one",)})
+    last = middle.model_copy(update={"check": "three", "prerequisites": ("two",)})
+    separate = TARGETS[1].model_copy(update={"check": "independent"})
+    plan = PLAN.model_copy(update={"targets": (last, separate, middle, TARGETS[0])})
+    current = plan.record(evidence("one", "prior", observed_at=EARLY))
+    for target in plan.targets:
+        current = current.record(evidence(target.check, target.check, scope=plan.scope(target.check)))
+    reopened = current.challenge("one", "one", "Reader freshness was not verified.", NOW)
+    assert set(reopened.retired) == {"prior", "one", "two", "three"}
+    assert reopened.next(NOW).targets == ("one",)
+    assert reopened.report(NOW).checks[1].verdict == "PASS"
+    assert [r.reason for r in reopened.report(NOW).checks[::2]] == ["UNMET_DEPENDENCY", "UNMET_DEPENDENCY"]
+    for index, key in enumerate(("one", "two", "three"), 1):
+        instant = f"2026-03-16T00:00:1{index}Z"
+        assert reopened.next(instant).targets == (key,)
+        reopened = reopened.record(evidence(key, f"fresh-{key}", observed_at=instant, scope=plan.scope(key)))
+    assert reopened.next(instant).stage == "explore"
+    assert reopened.skip_exploration("No further approved readers.", instant).report(instant).verdict == "PASS"
+
+
+def test_challenge_cannot_erase_failure_or_resurrect_a_redundant_pass():
+    failed = PLAN.record(evidence("one", "failure", "FAIL")).record(evidence("one", "duplicate-match"))
+    for ref in ("failure", "duplicate-match"):
+        with pytest.raises(RuntimeFailure):
+            failed.challenge("one", ref, "Review requested", NOW)
+    assert failed.report(NOW).verdict == "FAIL"

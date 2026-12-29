@@ -130,6 +130,32 @@ unavailable, use `report(now, stop="AUDIT_UNAVAILABLE")`. A confirmed
 failure still takes precedence. Use `revised` for actual changes to the
 approved design. Retain the original report and the unchanged observations.
 
+## Challenge a result without changing the task
+
+The host verifies the reviewer's authority and the stated reason before
+calling `challenge(check, ref, reason, now)`. The reference must belong
+to the current passing evidence for that check. This example continues
+the reservation example above.
+
+```python
+disputed = audit.challenge("held", "journal-1", "The reader served a cached response.", now)
+assert disputed.scope("held") == scope
+assert disputed.next(now).targets == ("held",)
+assert disputed.record(fact) is disputed
+assert disputed.report(now).verdict == "INCONCLUSIVE"
+```
+
+Use the selected IDs to collect a verified observation with a new journal
+reference and an observation timestamp strictly later than the challenge.
+Wait for the next timestamp if the host clock has one-second resolution.
+All earlier matches for that check and its transitive dependents are retired.
+Unrelated checks keep their evidence. A challenge cannot remove a confirmed
+failure. Continue through `next` and `review` again, including any outstanding
+exploration. If an external reviewer cannot respond, stop with
+`report(now, stop="AUDIT_UNAVAILABLE")`. Keep the challenged audit alongside
+its original journal when resuming. Loading the original run alone does
+not recreate a later review.
+
 ## Connect existing hosts
 
 - For [FeatureAgent](feature-design.md), use `from_feature` in

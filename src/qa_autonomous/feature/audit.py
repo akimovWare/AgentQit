@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal, Self
 
-from pydantic import TypeAdapter, model_validator
+from pydantic import Field, TypeAdapter, model_validator
 
 from qa_autonomous.sdk.design import Fingerprint, Gap, Requirement, Source
 from qa_autonomous.sdk.messages import (
@@ -66,6 +66,16 @@ class Evidence(Message):
         return self
 
 
+class Challenge(Message):
+    """An authenticated host's objection to a specific passing observation."""
+
+    check: Id
+    ref: Id
+    reason: Text
+    at: Stamp
+    affected: tuple[Id, ...]
+
+
 class Coverage(Message):
     target: Target
     verdict: Verdict
@@ -93,6 +103,7 @@ class Report(Message):
     stop: Text | None
     history: tuple[Evidence, ...]
     steps: tuple[Step, ...]
+    challenges: tuple[Challenge, ...] = Field(default=(), exclude_if=lambda items: not items)
 
     def text(self) -> str:
         closed = sum(c.verdict != "INCONCLUSIVE" for c in self.checks if c.target.mandatory)
@@ -120,6 +131,7 @@ class Report(Message):
             if row.redundant:
                 detail += f"  Additional matches: {len(row.redundant)}"
             lines.append(detail)
+        lines.extend(f"Challenge: {c.check} [{c.ref}] at {c.at} / {c.reason}" for c in self.challenges)
         lines.extend(f"Gap: {g.ref} / {g.reason}" for g in self.gaps)
         lines.extend(f"Question: {q}" for q in self.questions)
         if self.exploration:
@@ -146,6 +158,7 @@ class Audit(Message):
     questions: tuple[Text, ...] = ()
     facts: tuple[Evidence, ...] = ()
     retired: tuple[Id, ...] = ()
+    challenges: tuple[Challenge, ...] = Field(default=(), exclude_if=lambda items: not items)
     exploration: Text | None = None
 
     @model_validator(mode="after")
@@ -160,6 +173,20 @@ class Audit(Message):
             if len(set(keys)) != len(keys):
                 raise ValueError("Ambiguous audit references")
         validate_prerequisites({t.check: t.prerequisites for t in self.targets})
+        for challenge in self.challenges:
+            if (
+                not challenge.reason.strip()
+                or challenge.check not in challenge.affected
+                or not any(
+                    f.check == challenge.check
+                    and challenge.ref in f.refs
+                    and f.refs[0] in self.retired
+                    and f.verdict == "PASS"
+                    and f.observed_at <= challenge.at < f.valid_until
+                    for f in self.facts
+                )
+            ):
+                raise ValueError("Invalid challenge reference")
         if self.exploration is not None and not self.exploration.strip():
             raise ValueError("Explain exploration or its omission")
         return self
@@ -197,10 +224,27 @@ class Audit(Message):
                 raise rejected("DUPLICATE_EVIDENCE")
             if prior.scope == fact.scope and fact.observed_at < prior.observed_at:
                 return self
+        if any(fact.check in c.affected and fact.observed_at <= c.at for c in self.challenges):
+            return self
         exploration = self.exploration
         if exploration and exploration.startswith("Skipped:"):
             exploration = None
         return self.model_copy(update={"facts": (*self.facts, fact), "exploration": exploration})
+
+    def challenge(self, check: str, ref: str, reason: str, now: Stamp) -> Self:
+        """Withdraw a current pass and its dependents without changing any binding."""
+        if not reason.strip() or len(reason) > 500:
+            raise rejected("CHALLENGE_REASON_REQUIRED")
+        row = next((r for r in self._coverage(now) if r.target.check == check), None)
+        if not row or row.verdict != "PASS" or not row.evidence or ref not in row.evidence.refs:
+            raise rejected("INVALID_CHALLENGE")
+        affected = {check}
+        while linked := {t.check for t in self.targets if affected.intersection(t.prerequisites)} - affected:
+            affected.update(linked)
+        event = Challenge(check=check, ref=ref, reason=reason, at=now, affected=tuple(sorted(affected)))
+        # Retire earlier matches too. Removing only the latest could expose an older pass.
+        retired = tuple(f.refs[0] for f in self.facts if f.check in affected or f.refs[0] in self.retired)
+        return self.model_copy(update={"retired": retired, "challenges": (*self.challenges, event)})
 
     def revised(self, plan: Self) -> Self:
         """Retain history across a redesign. Only unchanged bindings can use old evidence."""
@@ -234,6 +278,7 @@ class Audit(Message):
             update={
                 "facts": self.facts,
                 "retired": retired,
+                "challenges": self.challenges,
                 "gaps": tuple(gaps),
                 "exploration": exploration,
             }
@@ -445,4 +490,5 @@ class Audit(Message):
             stop=stop,
             history=self.facts,
             steps=steps,
+            challenges=self.challenges,
         )

@@ -220,3 +220,9 @@ outstanding obligations first, collect an exploratory observation, or report
 an explicit stop. An accepted skip still requires audit. See the
 [host decision example](feature-audit.md). The serialized audit, report,
 plan, CLI and MCP formats and the `prerequisites` field are unchanged.
+
+The experimental Python `Audit` and `Report` include an optional
+`challenges` array only after a host challenges evidence. Existing documents
+load with an empty history. Readers that reject unknown fields need the
+matching version to read a challenged document. The original observation
+references, plan and journal remain unchanged.
