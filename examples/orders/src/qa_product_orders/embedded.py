@@ -2,14 +2,17 @@
 
 import asyncio
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from qa_runtime.api import API_VERSION, AgentQit, ResultStatus
 
 
-async def inspect_orders() -> dict:
-    """Load the installed catalog via its entry point. No demo server or secrets required."""
+@contextmanager
+def orders_workspace() -> Iterator[Path]:
+    """Use only the installed Orders plugin and a disposable local workspace."""
     with TemporaryDirectory() as directory:
         root = Path(directory)
         (root / "agentqit.yaml").write_text(
@@ -18,6 +21,12 @@ async def inspect_orders() -> dict:
         (root / "profile.yaml").write_text(
             "environment: qa\nservices:\n  orders:\n    baseUrl: https://orders.example.invalid\n", encoding="utf-8"
         )
+        yield root
+
+
+async def inspect_orders() -> dict:
+    """Load the installed catalog via its entry point. No demo server or secrets required."""
+    with orders_workspace() as root:
         async with AgentQit(root, env={}) as client:
             matches = await client.search("orders.get")
             operation = await client.describe(matches.operations[0].id)
