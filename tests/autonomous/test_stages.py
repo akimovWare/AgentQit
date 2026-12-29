@@ -801,3 +801,44 @@ def test_pending_reread_refusal_preserves_the_basis_and_other_checks():
     updated = READ.model_copy(update={"ref": "new", "order": 7, "turn": 4, "check": "B"})
     state = view(*journal, second, *both.events, updated, turn=4, active=None, required=("A", "B"))
     assert state.next().targets == ("A",)
+
+
+def test_other_revisions_keep_the_journal_position_and_reference_namespace_but_grant_no_credit():
+    other = READ.model_copy(update={"revision": "old", "order": 8, "turn": 3})
+    state = project(iter((DESIGN, other)), revision="v1", budget=1, work=WORK)
+    assert not state.observations and not state.verified
+    assert state.next().targets == ("A",)
+    assert state.start().order == 9
+    for changes, code in (
+        ({"order": 8, "turn": 3}, "INVALID_STAGE_HISTORY"),
+        ({"order": 9, "turn": 2}, "INVALID_STAGE_HISTORY"),
+        ({"order": 9, "turn": 3}, "DUPLICATE_EVIDENCE"),
+    ):
+        with pytest.raises(RuntimeFailure) as error:
+            view(DESIGN, other, READ.model_copy(update=changes))
+        assert error.value.code == code
+
+
+def test_planning_return_preserves_every_outcome_and_replays_only_the_surviving_events():
+    state = view(DESIGN, READ, active=None, required=("A", "B"))
+    choice = Proposal(stage="execute", check="B")
+    confirm = COMPLETE.model_copy(update={"stage": "criteria"})
+    back = RETURN.model_copy(update={"ref": "f"})
+    plan = state.plan(iter((choice, confirm, BRIEF, back, back, confirm)))
+    assert plan.outcomes == (
+        Refusal(proposal=choice, reason="STEP_NOT_AVAILABLE"),
+        Refusal(proposal=confirm, reason="SUPERSEDED_BY_REVISIT"),
+        BRIEF,
+        back,
+        Refusal(proposal=back, reason="DUPLICATE_PROPOSAL"),
+        Refusal(proposal=confirm, reason="REVISIT_PENDING"),
+    )
+    assert [(e.order, e.stage, e.status) for e in plan.events] == [
+        (3, "report", "facts_only"),
+        (4, "design", "reopened"),
+    ]
+    saved = type(plan).model_validate_json(plan.model_dump_json())
+    resumed = view(DESIGN, READ, *saved.events, active=None, required=("A", "B"))
+    assert resumed.next() == plan.priority and resumed.facts_only == {"report"}
+    assert resumed.plan((back,)).rejected == (Refusal(proposal=back, reason="FRESH_BASIS_REQUIRED"),)
+    assert resumed.advance().next.targets == ("B",)
