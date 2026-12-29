@@ -1,56 +1,46 @@
-"""Replay a synthetic QA journal with two obligations and a single verified receipt."""
+"""One plan, a verified receipt shared by two checks and a separate review."""
 
-from qa_autonomous.sdk.stages import Observation, Proposal, StageEvent, Work, project
+from qa_autonomous.sdk.stages import Observation, Proposal, Work, project
 
 
-def run() -> tuple[StageEvent | Observation, ...]:
-    revision = "v3"
-    journal = []
-
-    def state(work: Work):
-        return project(iter(journal), revision=revision, budget=3, work=work)
-
-    # The host verifies the material, interprets the requirements and binds the plan.
-    work = Work(turn=1, sources_ready=True, criteria_ready=True, design_ready=True, required=("hold", "count"))
-    start = state(work).start()
-    assert start and start.stage == "execute"
-    journal.append(start)
-    journal.append(
-        Observation(
-            kind="fact",
-            role="verification",
-            ref="receipt",
-            stage="execute",
-            check="hold",
-            verifies=("hold", "count"),
-            revision=revision,
-            order=2,
-            turn=1,
-            eligible=True,
-        )
+def run():
+    work = Work(
+        turn=1, sources_ready=True, criteria_ready=True, has_plan=True, design_ready=True, required=("hold", "count")
     )
-    decisions = state(work).decide(
-        (
-            Proposal(stage="execute", action="complete", check=None, reason="Both obligations have evidence."),
-            Proposal(stage="explore", action="skip", check=None, reason="Only one reader exists."),
-            Proposal(stage="report", action="skip", check=None, reason="Show just the receipts."),
-        )
-    )
-    assert not decisions.rejected
-    journal.extend(decisions.events)
+    start = project((), revision="v3", budget=3, work=work)
+    plan = start.advance(start.plan())
+    assert plan.next.targets == ("hold", "count")
 
-    # A new host process can reconstruct the next step from the same verified journal.
-    resumed = state(work)
-    assert "report" in resumed.facts_only and resumed.next().stage == "audit"
-    audit = resumed.start()
-    assert audit
-    journal.append(audit)
-    checked = work.model_copy(update={"turn": 2, "audit_ready": True})
-    journal.append(state(checked).finish("The receipt covers both checks.", ref="receipt"))
-    report = state(checked).start()
+    receipt = Observation(
+        kind="fact",
+        role="verification",
+        ref="receipt",
+        stage="execute",
+        check="hold",
+        verifies=plan.next.targets,
+        revision="v3",
+        order=len(plan.events) + 1,
+        turn=2,
+        eligible=True,
+    )
+    journal = (*plan.events, receipt)
+    state = project(journal, revision="v3", budget=2, work=work.model_copy(update={"turn": 2}))
+    proposals = (
+        Proposal(stage="explore", action="skip", check=None, reason="Only one reader exists."),
+        Proposal(stage="report", action="skip", check=None, reason="Show just the receipts."),
+    )
+    turn = state.advance(state.decide(proposals), finish=True)
+    assert turn.review_required and turn.next.stage == "audit"
+    journal += turn.events
+
+    # Only the host can supply a verified result from an independent review.
+    reviewed = work.model_copy(update={"turn": 3, "audit_ready": True})
+    resumed = project(journal, revision="v3", budget=1, work=reviewed)
+    assert "report" in resumed.facts_only
+    journal += (resumed.finish("Both checks match the verified receipt.", ref=receipt.ref),)
+    report = project(journal, revision="v3", budget=1, work=reviewed).start()
     assert report and report.stage == "report"
-    journal.append(report)
-    return tuple(journal)
+    return (*journal, report)
 
 
 if __name__ == "__main__":

@@ -138,6 +138,8 @@ class State:
         step = self.progress.next()
         if step.stage == "sources":
             return step
+        if self.active == "explore" and self.work.pending_actions:
+            return Step(stage="explore", reason="Await the exploratory observations")
         current = self.latest.get(self.active)
         if current and current.status == "reopened":
             return current.step()
@@ -196,7 +198,9 @@ class State:
         if stage == "report":
             if self.next().stage != "report":
                 raise rejected("OPEN_OBLIGATIONS")
-        elif self.progress.sources is not None:
+        elif self.progress.sources is not None and (
+            stage not in {"criteria", "design"} or not self._ready(stage) or (stage == "design" and not work.required)
+        ):
             raise rejected("MATERIAL_UNAVAILABLE")
         elif stage in {"design", "execute", "explore"} and not (work.required or work.no_target):
             raise rejected("NO_CHECKS")
@@ -211,23 +215,30 @@ class State:
     def _ready(self, stage: Stage) -> bool:
         work, progress = self.work, self.progress
         if stage == "sources":
-            return True
+            return progress.sources is None
         if stage == "audit":
             return work.audit_ready
         if work.inapplicable:
             return not progress.questions
         if stage == "explore":
-            boundary = self.latest.get("explore")
-            return bool(progress.passed) and any(
-                o.stage == "explore" and (not boundary or o.order > boundary.order) for o in self.observations.values()
-            )
+            return bool(progress.passed and self._discovery)
         if not work.criteria_ready:
             return False
         if stage == "criteria":
             return True
-        if not work.design_ready or work.design_gaps:
+        if not work.has_plan or not work.required or not work.design_ready or work.design_gaps:
             return False
-        return stage == "design" or not (progress.pending or progress.questions)
+        return stage == "design" or not (progress.gaps or progress.pending or progress.questions)
+
+    @cached_property
+    def _discovery(self) -> Observation | None:
+        boundary = self.latest.get("explore")
+        for observation in reversed(self.observations.values()):
+            if boundary and observation.order <= boundary.order:
+                break
+            if observation.stage == "explore":
+                return observation
+        return None
 
     def _skip(self, stage: Stage, reason: str) -> StageEvent:
         progress = self.progress
@@ -247,13 +258,11 @@ class State:
             ):
                 raise rejected("SKIP_NOT_AVAILABLE")
             progress.skip_exploration(reason)
-        elif not (
-            stage in {"design", "execute"}
-            and self.work.inapplicable
-            and not progress.questions
-            and self.statuses[stage] not in {"completed", "skipped"}
-        ):
-            raise rejected("SKIP_NOT_AVAILABLE")
+        else:
+            covered = stage == "criteria" and self.work.criteria_ready
+            inapplicable = stage in {"design", "execute"} and self.work.inapplicable and not progress.questions
+            if not (covered or inapplicable) or self.statuses[stage] in {"completed", "skipped"}:
+                raise rejected("SKIP_NOT_AVAILABLE")
         return self._event(stage, "skipped", reason)
 
     def _accept(self, proposal: Proposal) -> StageEvent:
@@ -326,12 +335,19 @@ class State:
             events[event.stage] = event
         if planning and not priority:
             events = self._plan_events(events)
-        ordered = tuple(e.model_copy(update={"order": i}) for i, e in enumerate(events.values(), self.position + 1))
-        return Decisions(
+        ordered = self._ordered(events.values())
+        result = Decisions(
             outcomes=tuple(outcomes),
             priority=priority,
             events=ordered,
             facts_only=self.facts_only.union(e.stage for e in ordered if e.status == "facts_only"),
+        )
+        result._origin = (self, result.events, result.priority)
+        return result
+
+    def _ordered(self, events: Iterable[StageEvent]) -> tuple[StageEvent, ...]:
+        return tuple(
+            e if e.order == i else e.model_copy(update={"order": i}) for i, e in enumerate(events, self.position + 1)
         )
 
     def _plan_events(self, choices: dict[Stage, StageEvent]) -> dict[Stage, StageEvent]:
@@ -339,23 +355,26 @@ class State:
         for stage, reason in _PLAN.items():
             if stage in choices:
                 events[stage] = choices[stage]
-            elif self.statuses[stage] not in {"completed", "skipped"}:
-                if self.progress.sources is not None or not self._ready(stage):
-                    break
-                if stage == "design" and (not self.work.has_plan or not self.work.required):
-                    break
+            elif (
+                self.statuses[stage] not in {"completed", "skipped"}
+                and self._ready(stage)
+                and (stage != "design" or not self.work.inapplicable)
+            ):
                 events[stage] = self._event(stage, "completed", reason)
         return events | choices
 
     def advance(self, decisions: Decisions, finish: bool = False, classify: bool = False) -> Turn:
         """Resolve the current response. The host appends the returned events exactly once."""
         events = decisions.events
-        state = self._after(events)
+        origin = decisions._origin
+        if not origin or origin[0] is not self or origin[1] is not events or origin[2] is not decisions.priority:
+            raise rejected("STALE_DECISION", "Recompute decisions on the current verified snapshot.")
+        settled = any(e.stage == self.active and e.status != "facts_only" for e in events)
+        if not decisions.priority and not settled and (outcome := self._outcome(finish)):
+            events = self._ordered((outcome, *events))
+        state = _fold(events, self.revision, self.budget, self.work, self) if events else self
         if decisions.priority and not classify:
             return Turn(events=events, next=decisions.priority, review_required=False)
-        if outcome := state._outcome(finish):
-            events += (outcome,)
-            state = state._after((outcome,))
         step = state.next()
         ready = finish and not (self.work.pending_actions or self.work.unread_changes or state.progress.questions)
         limited = any(e.status == "needs_decision" for e in events)
@@ -367,34 +386,30 @@ class State:
             events += (state._start(step),)
         return Turn(events=events, next=step, review_required=ready and step.stage == "audit")
 
-    def _after(self, events: tuple[StageEvent, ...]) -> State:
-        return _fold(events, self.revision, self.budget, self.work, self) if events else self
-
     def _outcome(self, finish: bool) -> StageEvent | None:
         stage = self.active
-        if stage not in {"execute", "explore"} or self.work.pending_actions or self.progress.sources is not None:
+        if self.work.pending_actions or self.progress.sources is not None:
             return None
+        if stage in _PLAN:
+            if self._ready(stage):
+                return self.finish(_PLAN[stage])
+            if self.statuses[stage] in {"resumed", "reopened"}:
+                return self.finish("INSUFFICIENT_INFORMATION", status="needs_decision")
         if stage == "execute":
             if self.progress.questions or self.progress.pending:
                 return None
+            if self.work.blocked:
+                return self.finish("MATERIAL_UNAVAILABLE", status="needs_decision")
             if not self.work.required:
                 return self.finish("NO_CHECKS", status="needs_decision")
-            if not self._ready(stage):
-                return None
-            return self.finish("Required checks have verified observations")
-        boundary = self.latest.get(stage)
-        discovery = next(
-            (
-                o
-                for o in reversed(self.observations.values())
-                if o.stage == stage and (not boundary or o.order > boundary.order)
-            ),
-            None,
-        )
-        if not discovery:
-            return self.finish("NOT_VERIFIED", status="needs_decision") if finish else None
-        reason = "New question" if discovery.kind == "question" else "Exploratory observation"
-        return self.finish(reason, ref=discovery.ref if discovery.eligible else None)
+            if self._ready(stage):
+                return self.finish("Required checks have verified observations")
+        if stage == "explore":
+            if not (discovery := self._discovery):
+                return self.finish("NOT_VERIFIED", status="needs_decision") if finish else None
+            reason = "New question" if discovery.kind == "question" else "Exploratory observation"
+            return self.finish(reason, ref=discovery.ref if discovery.eligible else None)
+        return None
 
 
 _PLAN = {
@@ -485,6 +500,8 @@ def _coverage(
         if o.eligible and o.role == "verification"
         for target in o.verifies or (o.check,)
     }
+    for check in work.blocked:
+        verified.pop(check, None)
     missing = tuple(check for check in work.required if check not in verified)
     design = work.design_gaps if work.design_gaps and "design" not in resumed else None
     if work.has_plan and not (work.design_ready and work.required) and "design" not in resumed:
@@ -497,7 +514,8 @@ def _coverage(
         and exploration.order > resumed.get("execute", 0)
     )
     follow_up = tuple(o.ref for o in questions if o.stage == "explore")
-    pending = tuple(dict.fromkeys((*missing, *work.pending_actions, *follow_up)))
+    actionable = (check for check in missing if check not in work.blocked)
+    pending = tuple(dict.fromkeys((*actionable, *work.pending_actions, *follow_up)))
     return Progress(
         criteria=None if work.criteria_ready else (),
         design=design,

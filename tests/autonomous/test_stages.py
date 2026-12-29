@@ -337,7 +337,7 @@ def test_planning_and_advancing_a_partial_plan_keeps_only_the_missing_check():
     assert not partial.events and not partial.review_required
     assert (partial.next.stage, partial.next.targets) == ("execute", ("B",))
     unread = view(active=None, unread_changes=("edit",))
-    assert not unread.plan().events
+    assert "sources" not in {e.stage for e in unread.plan().events}
 
 
 def test_planning_without_a_target_and_execution_without_a_plan_need_review():
@@ -388,3 +388,62 @@ def test_an_empty_exploration_stays_open_until_an_explicit_finish():
     assert not pending.events and pending.next.stage == "explore" and not pending.review_required
     finish = state.advance(choices, finish=True)
     assert finish.events[0].status == "needs_decision" and finish.review_required
+
+
+def test_planning_preserves_ready_material_while_changes_are_unread():
+    state = view(active=None, unread_changes=("edit",))
+    skip = SKIP.model_copy(update={"stage": "criteria"})
+    plan = state.plan((skip,))
+    assert plan.accepted == (skip,)
+    assert [(e.stage, e.status) for e in plan.events] == [("criteria", "skipped"), ("design", "completed")]
+    assert state.advance(plan).next.stage == "sources"
+
+
+def test_execution_closes_before_implicit_transition_or_accepted_skip():
+    state = view(READ, active="execute")
+    result = state.advance(state.propose(SKIP), finish=True)
+    assert [e.stage for e in result.events] == ["execute", "explore", "audit"]
+
+
+def test_active_exploration_with_work_in_flight_waits_for_its_result():
+    state = view(READ, active="explore", pending_actions=("read",))
+    turn = state.advance(state.decide(()))
+    assert turn.next.stage == "explore" and not turn.events
+
+
+@pytest.mark.parametrize("visited", [DESIGN, CRITERIA])
+def test_a_processed_return_does_not_repeat_the_same_request(visited):
+    initial = view(visited, READ)
+    request = RETURN.model_copy(update={"ref": "f", "stage": visited.stage})
+    returned = initial.advance(initial.propose(request))
+    resumed = view(visited, READ, *returned.events, active=None, turn=4)
+    turn = resumed.advance(resumed.decide(()))
+    assert turn.events[0].stage == visited.stage and turn.events[0].status == "completed"
+    assert turn.next.stage == "explore"
+
+
+def test_unavailable_checks_are_neither_evidence_nor_future_work():
+    state = view(READ, required=("A", "B"), blocked=("B",), active="execute")
+    turn = state.advance(state.propose(SKIP), finish=True)
+    assert turn.events[0].status == "needs_decision"
+    assert turn.next.stage == "audit" and turn.review_required
+    partial = view(READ, required=("A", "B", "C"), blocked=("B",), active="execute")
+    assert partial.next().targets == ("C",)
+
+
+def test_decisions_are_bound_to_the_actual_snapshot_before_any_event_is_emitted():
+    valid = view(READ, active="execute")
+    decisions = valid.decide((COMPLETE, SKIP))
+    assert valid.advance(decisions).events[:2] == decisions.events
+    for other in (
+        view(READ.model_copy(update={"role": "finding"}), active="execute"),
+        view(READ, active="execute"),
+        view(READ, active="execute", pending_actions=("read",)),
+    ):
+        with pytest.raises(RuntimeFailure) as error:
+            other.advance(decisions, finish=True)
+        assert error.value.code == "STALE_DECISION"
+    with pytest.raises(RuntimeFailure):
+        valid.advance(decisions.model_copy(update={"events": ()}))
+    with pytest.raises(RuntimeFailure):
+        valid.advance(type(decisions).model_validate_json(decisions.model_dump_json()))

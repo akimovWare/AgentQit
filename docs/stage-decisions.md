@@ -206,3 +206,14 @@ turn = state.advance(state.decide(()))
 assert (turn.next.stage, turn.next.targets) == ("execute", ("B",))
 assert not turn.review_required
 ```
+
+Use `Work(required=("A", "B"), blocked=("B",))` when B has no available
+action. It remains unverified. Only A is selected for a read. Once A has
+been checked, the remaining limitation can go to review without another
+request for B. A pending action differs from a blocked check.
+
+`Decisions` is local to the exact immutable state that created it. Passing
+a batch from a different projection raises `STALE_DECISION`, even at the
+same revision, position and turn. After a reload, reproject the verified
+journal and evaluate the proposals again. Persist only the accepted
+events from the returned turn.

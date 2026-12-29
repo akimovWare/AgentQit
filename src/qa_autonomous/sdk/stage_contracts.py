@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Literal, Self
 
-from pydantic import model_validator
+from pydantic import PrivateAttr, model_validator
 
 from qa_autonomous.sdk.basis import Basis
 from qa_autonomous.sdk.messages import Count, Id, Message, Positive, Text, UniqueJSON, rejected
@@ -96,9 +96,16 @@ class Work(UniqueJSON, Message):
     unread_changes: tuple[Id, ...] = ()
     design_gaps: tuple[Id, ...] = ()
     required: tuple[Id, ...] = ()
+    blocked: tuple[Id, ...] = ()
     audit_ready: bool = False
     no_target: bool = False
     pending_actions: tuple[Id, ...] = ()
+
+    @model_validator(mode="after")
+    def obligations(self) -> Self:
+        if len(set(self.required)) != len(self.required) or not set(self.blocked) <= set(self.required):
+            raise ValueError("Supply unique requirements and identify blocked checks within them")
+        return self
 
     @property
     def inapplicable(self) -> bool:
@@ -115,6 +122,9 @@ class Refusal(Message):
 
 
 class Decisions(Message):
+    """Ephemeral result. Only the originating projection can advance it."""
+
+    _origin: tuple[object, object, object] | None = PrivateAttr(default=None)
     outcomes: tuple[Proposal | Refusal, ...]
     priority: Step | None
     events: tuple[StageEvent, ...]
