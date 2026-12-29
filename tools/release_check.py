@@ -35,11 +35,13 @@ def validate_source(source: Path, version: str, *, require_tag: bool) -> dict:
     if git(source, "status", "--porcelain", "--untracked-files=normal"):
         raise ValueError("Commit all intended changes before preparing a release")
     revision = git(source, "rev-parse", "HEAD")
-    example = source / "examples/orders/pyproject.toml"
-    if example.is_file():
-        dependencies = tomllib.loads(example.read_text())["project"]["dependencies"]
+    for name in ("orders", "autonomous/model"):
+        example = source / "examples" / name / "pyproject.toml"
+        if not example.is_file():
+            raise ValueError(f"Missing examples/{name}/pyproject.toml")
+        dependencies = tomllib.loads(example.read_text())["project"].get("dependencies", [])
         if f"agentqit=={version}" not in dependencies:
-            raise ValueError("Update the example's exact runtime dependency for this release")
+            raise ValueError(f"Update the exact runtime dependency in examples/{name}/pyproject.toml")
     if require_tag:
         dated_entry = re.search(rf"^## {re.escape(version)} - (\d{{4}}-\d{{2}}-\d{{2}})$", changelog, re.MULTILINE)
         if dated_entry is None:

@@ -13,13 +13,29 @@ facts that show what happened beyond the UI.
 Works with your existing coding agent through CLI or local MCP. Python 3.12,
 3.13, and 3.14; macOS and Linux. MIT licensed.
 
-## Try the autonomous QA cycle from source
+## Try a QA run offline
 
-The [ticket counter example](examples/autonomous/feature_cycle.py) and
-[`qa auto` commands](docs/autonomous.md) are available in this checkout.
-The [PyPI 0.2.0 release](https://pypi.org/project/agentqit/0.2.0/) does not include them.
-From the repository root, run the example with [uv](https://docs.astral.sh/uv/).
-It records synthetic seat previews in a local AgentQit journal. No model or credentials are needed.
+AgentQit 0.3.0 includes [`qa auto`](docs/autonomous.md) and the
+[Python stage API](docs/stage-decisions.md). After installation, run the
+built-in observatory demo in a private directory.
+
+```sh
+qa auto run demo --output json
+```
+
+The demo uses deterministic providers and saves evidence in
+`.agentqit/autonomous.sqlite3`. It needs no model or credentials.
+Use [`qa auto design`](docs/feature-design.md) to inspect a local feature
+without executing it. To test your own application with the SDK, supply
+a trusted host, tools and a decision provider. No live model is bundled.
+
+### Explore the ticket counter example
+
+The `examples/` files come with the source distribution (sdist) and checkout.
+The wheel includes the CLI and SDK but omits the example files.
+From the source root, use
+[uv](https://docs.astral.sh/uv/) to run the [ticket counter](examples/autonomous/feature_cycle.py).
+It records synthetic seat previews in a local AgentQit journal.
 
 ```sh
 uv run --frozen python examples/autonomous/feature_cycle.py
@@ -33,7 +49,7 @@ and the [cycle tests](tests/autonomous/test_audit_inputs.py).
 
 ### Quick start with partial sources and independent review
 
-Try two more local examples from the same checkout.
+Run two more examples from the same source directory.
 
 ```sh
 uv run --frozen python examples/autonomous/partial_sources.py
@@ -55,7 +71,7 @@ uses one receipt and resumes at independent review. See the
 [SDK guide](docs/stage-decisions.md) for the trust boundary and file map.
 
 ```sh
-uv run --frozen --offline python examples/autonomous/stage_decisions.py
+uv run --frozen python examples/autonomous/stage_decisions.py
 ```
 
 ## Why AgentQit
@@ -89,7 +105,7 @@ The browser can confirm what the user sees. A declared API operation can inspect
 the same order. Put both observations in one task session. The agent compares
 the two states against your requirements and keeps the evidence together.
 
-The included [Orders Lab](examples/orders/README.md) makes this concrete: its
+The [Orders Lab example](examples/orders/README.md) makes this concrete: its
 `--defect-ui` mode deliberately keeps showing CREATED after the API has cancelled
 an order. It runs locally with synthetic data.
 
@@ -100,15 +116,16 @@ an order. It runs locally with synthetic data.
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) once, then:
 
 ```sh
-uv tool install --python 3.14 'agentqit[full]>=0.2,<0.3'
+uv tool install --python 3.14 'agentqit[full]>=0.3,<0.4'
 qa browser install --headless-only
 qa workspace init --directory ./my-qa --name sample
 ```
 
-AgentQit 0.2 installs only the core and HTTP dependencies by default.
+The default installation includes the core, HTTP support and `qa auto`.
 For HTTP-only use, omit `[full]` and browser provisioning. Choose a new workspace directory.
 
-When upgrading from 0.1.x, use
+To move from 0.2.x, [update the version constraint](docs/compatibility.md#upgrading-to-030)
+and keep your selected extras. When upgrading from 0.1.x, use
 `[postgres,kafka,s3,protobuf]` for the previous backend set or `[full]` to
 also include Playwright. See [install and upgrade guidance](docs/distribution.md#choose-dependencies-for-a-source-build)
 before changing the version constraint. Browser binary installation remains explicit.
@@ -215,6 +232,7 @@ Review artifacts before sharing. See [security boundaries](SECURITY.md).
 | Connect your application with an agent | [Agent integration](docs/agent-integration.md) |
 | Configure YAML and authentication | [Local workspaces](docs/workspaces.md) |
 | Install, upgrade, and pin versions | [Distribution](docs/distribution.md), [compatibility](docs/compatibility.md) |
+| Design checks and review evidence | [Autonomous checks](docs/autonomous.md), [workflow](docs/qa-workflow.md), [stage API](docs/stage-decisions.md) |
 | Embed AgentQit in an asyncio host | [Python API and offline Orders example](docs/python-api.md) |
 | Package a reusable integration | [Plugin setup](docs/getting-started.md), [plugin API](docs/plugin-api.md) |
 | Use browser sessions and evidence | [Browser runtime](docs/browser-runtime.md) |

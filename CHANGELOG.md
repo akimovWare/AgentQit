@@ -2,19 +2,32 @@
 
 ## Unreleased
 
-- Reject invalid prerequisite graphs and duplicate JSON keys in autonomous
-  plans. Verify observation times and leave runs unchanged if evidence
-  validation fails during finalization.
-- Let autonomous checks continue while they make progress. Keep usage counters
-  and honor limits only when the caller explicitly configures them.
-- Pin data-only step catalogs to a project, host compatibility and reviewed
-  operation definitions. Verify the archive and each file before use.
-- Add offline feature design, proposal refinement and coverage checks.
-- Resolve missing reads from pinned contracts in an isolated inventory.
-- Add a host interface for leased fixtures, state preparation, reconciliation and evidence.
-- Add an optional QA runner, evidence reports, local recovery and a versioned provider SDK.
-- Add a service-level option to stop after the first unauthorized HTTP response.
-- Exclude private working documents from source archives and preflight output.
+## 0.3.0 - 2026-12-29
+
+- Try [`qa auto`](docs/autonomous.md) offline. Pause and resume a synthetic
+  run, inspect its status or cancel it, and read the evidence in JSON or
+  Markdown. The built-in providers are deterministic. For your own system,
+  supply a host and providers through the Python SDK.
+- Link checks with [prerequisites](docs/autonomous.md#require-one-check-to-pass-before-another).
+  A dependent read waits for a fresh pass. Invalid graphs and duplicate
+  plan keys are rejected before execution.
+- Turn a local feature description into a decision table with
+  [`qa auto design`](docs/feature-design.md). Inspect coverage and gaps
+  before execution. Hosts can verify step catalogs and resolve missing
+  reads from pinned OpenAPI contracts.
+- Continue independent checks when a [source is unavailable](docs/partial-sources.md).
+  Preserve verified observations across restarts and revisit only disputed
+  checks after [independent review](docs/qa-workflow.md).
+- Use [`qa_autonomous.sdk.stages`](docs/stage-decisions.md) to reconstruct
+  state with `project()`, record planning decisions with `state.plan()` and
+  select the next step with `state.advance()`. The host verifies evidence,
+  authorizes work, executes it and saves events in order.
+- Set [`retryUnauthorized: false`](docs/compatibility.md#optional-autonomous-checks-and-single-attempt-reads)
+  on an HTTP service to stop after the first 401. Existing retry behavior
+  remains the default.
+- Replay a [cancellation in Orders Lab](examples/orders/README.md#review-a-cancellation-offline)
+  to see how late UI evidence changes a verdict without repeating the write.
+  Example files ship in the source distribution and checkout.
 
 ## 0.2.0 - 2026-12-23
 

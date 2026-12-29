@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "Deterministic example of a host-selected decision provider"
 requires-python = ">=3.12"
 dependencies = [
-    "agentqit==0.2.0",
+    "agentqit==0.3.0",
 ]
 
 [project.entry-points."qa_autonomous.providers"]
