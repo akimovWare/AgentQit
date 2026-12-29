@@ -26,7 +26,7 @@ Use keyword arguments. Omitted fields below have the indicated defaults.
   This provenance survives loss of eligibility for a return. `check=None` means a stage-wide basis.
 - `StageEvent(stage, status, revision, order, turn, reason, check=None, ref=None)`
   records an accepted decision. Status is `active`, `completed`, `skipped`,
-  `reopened` or `resumed`. A planner return needs a reference. A host
+  `reopened`, `resumed`, `needs_decision` or `facts_only`. A planner return needs a reference. A host
   resumption needs none. Completion may cite an observation. Only accepted decisions advance that stage's boundary.
 - `Work(turn=0, active=None, sources_ready=False, criteria_ready=False,
   design_ready=False, unread_changes=(), design_gaps=(), required=(),
@@ -45,7 +45,7 @@ Use keyword arguments. Omitted fields below have the indicated defaults.
 - `state.statuses` maps stages to their latest status or `pending`.
   `state.next()` returns `Step(stage, reason, targets=())`.
   `state.bases(stage, check)` returns a tuple of eligible reference IDs.
-- `state.decide(proposals)` returns `Decisions(accepted, rejected, priority, events)`.
+- `state.decide(proposals)` returns `Decisions(outcomes, priority, events, facts_only)`.
   `accepted` contains proposals. `rejected` contains
   `Refusal(proposal, reason)` in input order. `priority` is a return
   `Step` or `None`. `events` contains the accepted `StageEvent` values
@@ -82,7 +82,7 @@ assert result.events[0].ref == "risk"
 - `state.start()` returns an `active` event on first entry and a `resumed`
   event for an automatic return. If the stage is
   already active, resume it without recording a second start (`None`).
-  `state.finish(reason, *, ref=None)` returns a completed `StageEvent` for the active
+  `state.finish(reason, *, ref=None, status="completed")` returns a completed `StageEvent` for the active
   stage when the host's obligations permit completion. A blocked completion
   raises `RuntimeFailure`. Reproject after appending accepted events.
 - `result.outcomes` contains one `Proposal | Refusal` per input in the
@@ -109,3 +109,11 @@ requires closed obligations and leaves the audit outstanding. A question
 found while exploring routes back to execution. A remaining design gap gets
 one automatic design return before audit. A host can supply `ref` to
 `finish` for current evidence. Only host code can issue a system resumption.
+
+If an active stage cannot establish its result, the host may record
+`state.finish(reason, status="needs_decision")`. This is not completion.
+A planner may request a report built only from the collected facts with
+`Proposal(stage="report", action="skip", check=None, reason="Use the receipts.")`.
+This omits only the generated summary. Use `result.facts_only` now and
+`state.facts_only` on replay. The recorded `facts_only` choice never changes
+coverage, stage status, audit requirements or the obligation to report.
