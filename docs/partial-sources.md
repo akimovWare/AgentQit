@@ -47,8 +47,9 @@ released = Objective(name="released", source="rule", capability="released", fact
 - Each nonempty `source_pins` list names every required input, including the
   objective's acceptance source and at least one change. References must be
   unique and revisions must match exactly. In JSON use arrays of two strings.
-  A missing or empty list requires the full snapshot. Keep check-to-check
-  dependencies in `prerequisites`.
+  A missing or empty list requires the full snapshot. In a mixed plan,
+  confirm every source for that objective. An unavailable source blocks
+  the unassigned objective. Keep check-to-check dependencies in `prerequisites`.
 - Only host objectives define these lists. A proposed scenario can name an
   objective through its vector. It cannot narrow the pins or grant access.
   Read raw feature JSON using `Feature.model_validate_json` to reject repeated
@@ -103,6 +104,11 @@ task, feature revision and build. Moving a factor between fixture state and
 operation input changes the binding even if the value stays the same.
 Adding a level or an unrelated objective leaves existing vectors intact.
 Changed bindings retire prior facts while keeping journal history.
+Without explicit dependencies, the evidence covers every source, including
+additional contracts. Changing their content or revisions invalidates that
+evidence. Removing an explicit assignment also requires new evidence.
+A previously confirmed input cannot disappear silently within a feature
+revision. Mark it unavailable or review the change of scope.
 Use a new feature revision when the oracle changes outside those inputs.
 Changing the feature revision or build invalidates evidence across the task.
 Use `Workflow.update` for equivalent repeats and independent review.

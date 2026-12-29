@@ -586,3 +586,72 @@ async def test_extra_levels_do_not_change_the_scope_of_an_existing_vector(local)
     after = plan(await agent.inspect("tickets"), pins)
     assert len(after.targets) == 3
     assert all(before.scope(t.check) == after.scope(t.check) for t in before.targets)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", ["text", "revision", "remove-pins", "remove-source", "unavailable"])
+async def test_implicit_scope_tracks_the_full_snapshot_and_cannot_reuse_a_narrower_approval(local, change):
+    agent, host = local
+    data = snapshot(available=True)
+    if change != "remove-pins":
+        del data["objectives"][1]["source_pins"]
+    host.feature = Feature.model_validate(data)
+    task = await agent.inspect("tickets")
+    pins = PINS | {"b": "r4"}
+    initial = plan(task, pins)
+    a, b = initial.next(utc_now()).targets
+    captured = await observe(agent, host, task, initial, (a,))
+    captured = await observe(agent, host, task, captured, (b,))
+    passed = captured.skip_exploration("Reviewed all counters.", utc_now())
+    assert passed.report(utc_now()).verdict == "PASS"
+    if change == "text":
+        data["sources"][-1]["excerpt"] = "Hold additional seats."
+    elif change == "revision":
+        data["sources"][-1]["revision"] = pins["b"] = "r5"
+    elif change == "remove-pins":
+        del data["objectives"][1]["source_pins"]
+    elif change == "remove-source":
+        data["sources"] = data["sources"][:-1]
+        pins = PINS
+    else:
+        data["sources"][-1].update(unavailable="offline", excerpt="")
+        pins = PINS
+    host.feature = Feature.model_validate(data)
+    fresh = await agent.inspect("tickets")
+    revised = passed.revised(plan(fresh, pins))
+    assert revised.scope(a) == passed.scope(a)
+    assert revised.retired == captured.facts[1].refs
+    assert revised.report(utc_now()).verdict == "INCONCLUSIVE"
+    if change == "remove-source":
+        assert revised.next(utc_now()).stage == "sources"
+    elif change == "unavailable":
+        assert revised.next(utc_now()).stage != "execute"
+    else:
+        assert revised.next(utc_now()).targets == (b,)
+    with pytest.raises(RuntimeFailure):
+        revised.skip_exploration("No further counters.", utc_now())
+    assert len(host.store.records()) == 2
+
+
+@pytest.mark.anyio
+async def test_unassigned_check_in_a_mixed_plan_needs_every_confirmation_after_recovery(local):
+    agent, host = local
+    data = snapshot()
+    del data["objectives"][1]["source_pins"]
+    host.feature = Feature.model_validate(data)
+    task = await agent.inspect("tickets")
+    audit = plan(task)
+    a, b = (case.name for case in task.design.proposal.cases)
+    checked = await observe(agent, host, task, audit, (a,))
+    data["sources"] = snapshot(available=True)["sources"]
+    host.feature = Feature.model_validate(data)
+    fresh = await agent.inspect("tickets")
+    for pins in (None, PINS, PINS | {"b": "r5"}):
+        assert plan(fresh, pins or {}).next(utc_now()).stage == "sources"
+        with pytest.raises(RuntimeFailure) as error:
+            await agent.execute("trial", fresh, observe=(b,), pins=pins)
+        assert error.value.code == "UNVERIFIED_SOURCE"
+    recovered = checked.revised(plan(fresh, PINS | {"b": "r4"}))
+    assert recovered.next(utc_now()).targets == (b,)
+    done = await observe(agent, host, fresh, recovered, (b,))
+    assert done.facts[0] == checked.facts[0] and len(host.store.records()) == 2

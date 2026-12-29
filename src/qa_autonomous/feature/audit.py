@@ -239,6 +239,8 @@ class Audit(Message):
             if any(s.unavailable for s in self.sources):
                 return None
             context = self.context
+            if self.task:
+                context = digest([context, sorted(map(digest, self.sources))])
         return digest([context, digest(source), criterion.behavior, digest(target)])
 
     def record(self, fact: Evidence) -> Self:
@@ -310,6 +312,7 @@ class Audit(Message):
         if self.task and self.task == plan.task and self.revision == plan.revision:
             # Dropping an outstanding source from the next snapshot is not a resolution.
             owed = {g.ref for g in self.gaps if g.reason in {"unavailable_source", "unverified_source"}}
+            owed.update(s.ref for s in self.sources if (s.ref, s.revision) in self.pins)
             present = {s.ref for s in plan.sources if s.unavailable or (s.ref, s.revision) in plan.pins}
             for ref in sorted(owed - present):
                 gap = Gap(reason="unverified_source", ref=ref)

@@ -91,6 +91,13 @@ def _complete(feature: Feature, analysis: Analysis) -> list[Gap]:
     return result
 
 
+def required_pins(feature: Feature, objective: Objective) -> tuple[tuple[str, str], ...]:
+    """In a mixed plan, an unassigned objective depends on the entire snapshot."""
+    if objective.source_pins or not any(obj.source_pins for obj in feature.objectives):
+        return objective.source_pins
+    return tuple((s.ref, s.revision) for s in feature.sources)
+
+
 def _independent(feature: Feature) -> set[str]:
     """Only the host can narrow an objective to a verified subset of a partial snapshot."""
     available = {(s.ref, s.revision) for s in feature.sources if not s.unavailable}

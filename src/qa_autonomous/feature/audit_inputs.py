@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from qa_autonomous.core.state import Run
 from qa_autonomous.feature.agent import Prepared
 from qa_autonomous.feature.audit import Audit, Evidence, Target
-from qa_autonomous.feature.design import observable_cases, review
+from qa_autonomous.feature.design import observable_cases, required_pins, review
 from qa_autonomous.feature.runner import Observation, Result, Signal
 from qa_autonomous.sdk.design import Gap, Objective, Requirement, Source, Vector
 from qa_autonomous.sdk.messages import Stamp, digest, rejected
@@ -25,7 +25,7 @@ def from_feature(
     gaps = list(dict.fromkeys((*task.gaps, *reviewed)))
     sources = {s.ref: s for s in feature.sources}
     objectives = {obj.name: obj for obj in feature.objectives}
-    required = {ref for obj in feature.objectives for ref, _ in obj.source_pins}
+    required = {ref for obj in feature.objectives for ref, _ in required_pins(feature, obj)}
     required.update(c.source for c in design.analysis.requirements)
     gaps.extend(
         Gap(reason="unverified_source", ref=s.ref)

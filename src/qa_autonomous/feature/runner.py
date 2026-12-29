@@ -9,7 +9,7 @@ from typing import Protocol
 from pydantic import TypeAdapter
 
 from qa_autonomous.feature.catalog import Inventory
-from qa_autonomous.feature.design import observable_cases, review
+from qa_autonomous.feature.design import observable_cases, required_pins, review
 from qa_autonomous.feature.fixtures import FixtureHost, Intent, Lease, Receipt, State, Transition, prepare, route
 from qa_autonomous.sdk.design import Design, Feature, Fingerprint, Objective, Scenario, Vector
 from qa_autonomous.sdk.messages import Id, Message, Operation, Verdict, digest, rejected, utc_now
@@ -90,7 +90,7 @@ def select_cases(
     for case in cases:
         if not case.vector or case.capabilities != (objectives[case.vector.objective].capability,):
             raise rejected("UNBOUND_CASE_STEP")
-        required = objectives[case.vector.objective].source_pins
+        required = required_pins(feature, objectives[case.vector.objective])
         if required and (not isinstance(pins, Mapping) or any(pins.get(ref) != rev for ref, rev in required)):
             raise rejected("UNVERIFIED_SOURCE")
         inventory.resolve(case.capabilities[0])

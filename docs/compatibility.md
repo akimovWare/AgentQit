@@ -231,8 +231,9 @@ references, plan and journal remain unchanged.
 
 Existing complete `qa.feature/v1` documents omit `Source.unavailable` and
 `Objective.source_pins`. They retain their fingerprints and execution calls.
-An explicitly assigned objective requires separate host confirmation through
-`pins=` before execution. Older readers reject the optional fields. Finish
+When any objective opts in, execution requires separate host confirmation
+through `pins=`. Unassigned objectives in that plan require confirmation of
+the entire snapshot. Older readers reject the optional fields. Finish
 the run with its original version and use a fully verified snapshot before
 returning to older software. See [partial sources](partial-sources.md).
 
