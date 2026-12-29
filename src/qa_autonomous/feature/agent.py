@@ -7,8 +7,8 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 
 from qa_autonomous.feature.catalog import Inventory
-from qa_autonomous.feature.design import design, review
-from qa_autonomous.feature.runner import Executor, Result
+from qa_autonomous.feature.design import design
+from qa_autonomous.feature.runner import Executor, Result, select_cases
 from qa_autonomous.sdk.design import Design, Designer, Feature, Gap
 from qa_autonomous.sdk.messages import Message, digest, rejected
 
@@ -60,12 +60,9 @@ class FeatureAgent:
 
     async def execute(self, run: str, task: Prepared, *, observe: tuple[str, ...] | None = None) -> Assessment:
         """A selected follow-up is observation only, even when the executor has write transitions."""
-        if task.design.gaps or (task.inventory.gaps and observe is None):
+        if task.gaps and observe is None:
             return Assessment(design=task.design, gaps=task.gaps, result=None)
-        if task.design.feature_ref != task.feature.ref or review(
-            task.feature, task.design.analysis, task.design.proposal
-        ):
-            raise rejected("INCOMPLETE_DESIGN")
+        select_cases(task.feature, task.design, task.inventory, observe)
         fresh = await self.snapshot(task.feature.key)
         if fresh.ref != task.feature.ref:
             raise rejected("SOURCE_MOVED")

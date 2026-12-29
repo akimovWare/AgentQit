@@ -1,5 +1,6 @@
 """Follow host decisions for a synthetic ticket counter. No model or network."""
 
+import argparse
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -46,20 +47,21 @@ FEATURE = Feature(
 class Counter:
     """The preview refreshes its cache after returning the previous value once."""
 
-    def __init__(self, store):
+    def __init__(self, store, feature=FEATURE):
         self.store = store
+        self.feature = feature
         self.cached = None
         self.reproduce = False
 
     async def snapshot(self, key):
-        return FEATURE
+        return self.feature
 
     async def inventory(self, design):
         def bind(name):
             op = "counter.first_preview" if self.reproduce and name == "released" else "counter.preview"
             return Binding(capability=name, operation=op, definition_sha256=digest(op))
 
-        return Inventory(tuple(bind(o.name) for o in FEATURE.objectives), (), ())
+        return Inventory(tuple(bind(o.name) for o in self.feature.objectives), (), ())
 
     @asynccontextmanager
     async def execution(self, task):
@@ -130,15 +132,21 @@ class Counter:
         return timestamp, after(timestamp, 60)
 
 
-async def run(directory: Path, *, budget: int = 12) -> Report:
+async def run(directory: Path, *, budget: int = 12, partial: bool = False) -> Report:
+    feature, pins = FEATURE, PINS
+    if partial:
+        # The second requirement is verified but has no approved test vector yet.
+        waitlist = Source(ref="waitlist", kind="requirement", revision="r4", excerpt="Notify the next waiting visitor.")
+        feature = FEATURE.model_copy(update={"sources": (*FEATURE.sources, waitlist)})
+        pins = {**PINS, "waitlist": "r4"}
     store = RunStore(directory)
     await journal_io(
         store.initialize,
-        EvidenceScope(product="tickets", profile="local", profile_digest=digest(PINS), registry_digest=digest(BUILD)),
+        EvidenceScope(product="tickets", profile="local", profile_digest=digest(pins), registry_digest=digest(BUILD)),
     )
-    host = Counter(store)
+    host = Counter(store, feature)
     agent = FeatureAgent(host.snapshot, TableDesigner(), host.inventory, host.execution)
-    audit = Audit(run="sample", revision="v8", build=BUILD, pins=tuple(PINS.items()))
+    audit = Audit(run="sample", revision="v8", build=BUILD, pins=tuple(pins.items()))
     step = audit.next(utc_now())
     steps = []
     for _ in range(budget):
@@ -148,23 +156,36 @@ async def run(directory: Path, *, budget: int = 12) -> Report:
             audit = audit.model_copy(update={"sources": feature.sources})
         elif step.stage == "criteria":
             analysis = await agent.designer.analyze(feature)
-            audit = audit.model_copy(update={"criteria": analysis.requirements, "questions": analysis.questions})
+            updated = audit.model_copy(update={"criteria": analysis.requirements, "questions": analysis.questions})
+            if updated == audit:
+                return audit.report(utc_now(), steps=tuple(steps), stop="NO_PROGRESS")
+            audit = updated
         elif step.stage == "design":
             # Recreate the first preview after release for each independent observation.
             host.reproduce = any(t.subject == "seat-1" and t.check in step.targets for t in audit.targets)
             task = await agent.inspect(feature.key)
             subjects = {c.name: f"seat-{c.vector.values[0].value}" for c in task.design.proposal.cases}
-            revised = from_feature(task, run=audit.run, build=BUILD, pins=PINS, subjects=subjects)
-            if revised.targets == audit.targets:
+            # A second subject is reserved for an independent exploration in the partial example.
+            available = {k: v for k, v in subjects.items() if not partial or audit.exploration or v == "seat-0"}
+            revised = from_feature(task, run=audit.run, build=BUILD, pins=pins, subjects=available)
+            updated = audit.revised(revised)
+            if updated == audit:
                 return audit.report(utc_now(), steps=tuple(steps), stop="NO_PROGRESS")
-            audit = audit.revised(revised)
+            audit = updated
         elif step.stage in {"execute", "explore"}:
             selected = step.targets
             question = None
             if step.stage == "explore":
-                question = "Can an empty cache entry survive a seat release?"
-                host.cached = 0
+                if partial:
+                    question = "Does a second counter offer the remaining seat?"
+                    expanded = from_feature(task, run=audit.run, build=BUILD, pins=pins, subjects=subjects)
+                    audit = audit.revised(expanded)
+                else:
+                    question = "Can an empty cache entry survive a seat release?"
+                    host.cached = 0
                 selected = tuple(t.check for t in audit.targets if t.subject == "seat-1")
+                if not selected:
+                    return audit.report(utc_now(), steps=tuple(steps), stop="EXPLORATION_BLOCKED")
             host.audit = audit
             stop = "EXECUTION_UNAVAILABLE"
             try:
@@ -181,12 +202,15 @@ async def run(directory: Path, *, budget: int = 12) -> Report:
                     now=utc_now(),
                     question=question,
                 )
+                records = await journal_io(store.records)
+                if {digest(r.payload()) for r in records} != {ref for fact in updated.facts for ref in fact.refs}:
+                    return audit.report(utc_now(), steps=tuple(steps), stop="UNVERIFIED_EVIDENCE")
             except RuntimeFailure as error:
                 return audit.report(utc_now(), steps=tuple(steps), stop=error.code)
             except (OSError, ValueError, KeyError, TypeError, RuntimeError):
                 return audit.report(utc_now(), steps=tuple(steps), stop=stop)
-            if updated == audit:
-                return audit.report(utc_now(), steps=tuple(steps), stop="NO_PROGRESS")
+            if updated == audit or (question and not updated.exploration):
+                return updated.report(utc_now(), steps=tuple(steps), stop="NO_PROGRESS")
             audit = updated
         elif step.stage == "audit":
             step = audit.review(utc_now())
@@ -198,5 +222,8 @@ async def run(directory: Path, *, budget: int = 12) -> Report:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--partial", action="store_true", help="Leave the waitlist requirement without a scenario.")
+    args = parser.parse_args()
     with TemporaryDirectory() as path:
-        print(asyncio.run(run(Path(path))).text())
+        print(asyncio.run(run(Path(path), partial=args.partial)).text())

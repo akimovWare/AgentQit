@@ -367,3 +367,34 @@ def test_legacy_explicit_limits_are_preserved():
     assert restored.ref == "plan-" + digest(original)
     with pytest.raises(ValidationError):
         type(base)(**{**original, "max_calls": 1})
+
+
+@pytest.mark.anyio
+async def test_failed_setup_does_not_prevent_an_independent_read(tmp_path):
+    plan = make_plan(read_brief("demo"), "pass")
+    setup, independent = plan.checks
+    dependent = independent.model_copy(update={"check_id": "linked", "prerequisites": (setup.check_id,)})
+    plan = Plan(
+        **{
+            **plan.model_dump(),
+            "checks": (
+                setup.model_copy(
+                    update={"precondition": True, "rule": "deny", "expectation": "Setup must be unavailable."}
+                ),
+                dependent,
+                independent,
+            ),
+        }
+    )
+    store = SQLiteStore(tmp_path / "independent.db")
+    try:
+        run = await store.create(fixture(plan=plan))
+        done = await runner(store, run).drive(run)
+        assert done.calls == done.reads == 2
+        assert list(done.records) == [setup.check_id, independent.check_id]
+        assert done.records[setup.check_id].assessment.verdict == "INCONCLUSIVE"
+        assert done.records[independent.check_id].assessment.verdict == "PASS"
+        assert done.gaps["linked"] == "UNMET_DEPENDENCY"
+        assert done.snapshot["verdict"] == "INCONCLUSIVE"
+    finally:
+        await store.aclose()

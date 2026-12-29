@@ -197,7 +197,10 @@ class Audit(Message):
                 raise rejected("DUPLICATE_EVIDENCE")
             if prior.scope == fact.scope and fact.observed_at < prior.observed_at:
                 return self
-        return self.model_copy(update={"facts": (*self.facts, fact)})
+        exploration = self.exploration
+        if exploration and exploration.startswith("Skipped:"):
+            exploration = None
+        return self.model_copy(update={"facts": (*self.facts, fact), "exploration": exploration})
 
     def revised(self, plan: Self) -> Self:
         """Retain history across a redesign. Only unchanged bindings can use old evidence."""
@@ -212,18 +215,36 @@ class Audit(Message):
             required = {t.check for t in self.targets if t.mandatory}
             required.update(g.ref for g in self.gaps if g.reason == "MISSING_MANDATORY_CHECK")
             gaps.extend(Gap(reason="MISSING_MANDATORY_CHECK", ref=k) for k in sorted(required - remaining))
+        exploration = self.exploration if same and set(plan.sources) == set(self.sources) else None
+        if (
+            exploration
+            and exploration.startswith("Skipped:")
+            and (
+                self.targets != plan.targets
+                or self.criteria != plan.criteria
+                or gaps
+                or plan.questions
+                or self.gaps
+                or self.questions
+                or set(self.pins) != set(plan.pins)
+            )
+        ):
+            exploration = None
         return plan.model_copy(
             update={
                 "facts": self.facts,
                 "retired": retired,
                 "gaps": tuple(gaps),
-                "exploration": self.exploration if same and set(plan.sources) == set(self.sources) else None,
+                "exploration": exploration,
             }
         )
 
-    def skip_exploration(self, reason: str) -> Self:
+    def skip_exploration(self, reason: str, now: Stamp) -> Self:
+        """A host can decline only an outstanding exploration after a complete, current review."""
         if not reason.strip() or len(reason) > 480:
             raise rejected("EXPLORATION_REASON_REQUIRED")
+        if self.review(now).stage != "explore":
+            raise rejected("EXPLORATION_NOT_READY")
         return self.model_copy(update={"exploration": f"Skipped: {reason}"})
 
     def explore(self, question: str, fact: Evidence, now: Stamp) -> Self:
@@ -249,7 +270,7 @@ class Audit(Message):
                     pending.append(key)
         return required
 
-    def _planning(self) -> Step | None:
+    def _grounding(self) -> Step | None:
         sources = {s.ref: s for s in self.sources if s.excerpt.strip()}
         missing = tuple(k for k, v in self.pins if k not in sources or sources[k].revision != v)
         if missing or not self.pins or any(g.reason in {"incomplete_sources", "unverified_source"} for g in self.gaps):
@@ -268,19 +289,34 @@ class Audit(Message):
             return Step(
                 stage="criteria", reason="Confirm expectations against requirements or contracts", targets=uncovered
             )
-        if self.questions or any(g.reason.startswith("unexamined_") for g in self.gaps):
-            return Step(stage="criteria", reason="Resolve open questions")
+        if any(g.reason.startswith("unexamined_") for g in self.gaps):
+            return Step(stage="criteria", reason="Confirm unexamined sources")
+        return None
+
+    def _disputed(self) -> tuple[str, ...]:
+        refs = {g.ref for g in self.gaps if g.reason in {"open_question", "OPEN_CRITERION"}}
+        return tuple(c.name for c in self.criteria if c.name in refs or c.source in refs)
+
+    def _missing_design(self) -> tuple[str, ...]:
         required = self.required_checks
         bound = {t.criterion for t in self.targets if t.check in required or self.plan_ref is not None}
-        missing = tuple(c.name for c in self.criteria if c.name not in bound)
+        return tuple(c.name for c in self.criteria if c.name not in bound)
+
+    def _planning(self) -> Step | None:
+        if disputed := self._disputed():
+            return Step(stage="criteria", reason="Resolve disputed expectations", targets=disputed)
+        missing = self._missing_design()
         if missing or any(t.criterion not in {c.name for c in self.criteria} for t in self.targets):
             return Step(stage="design", reason="Bind mandatory checks to confirmed criteria", targets=missing)
+        if self.questions or any(g.reason == "open_question" for g in self.gaps):
+            return Step(stage="criteria", reason="Resolve open questions")
         return None
 
     def _coverage(self, now: Stamp) -> tuple[Coverage, ...]:
         _STAMP.validate_python(now, strict=True)
         rows = []
         retired = set(self.retired)
+        open_criteria = self._disputed()
         for t in self.targets:
             scope = self._scope(t.check)
             facts = [f for f in self.facts if f.check == t.check and f.scope == scope and f.refs[0] not in retired]
@@ -299,6 +335,8 @@ class Audit(Message):
                     reason = "INCOMPLETE_EVIDENCE"
                 else:
                     verdict = fact.verdict
+            if t.criterion in open_criteria:
+                verdict, reason = "INCONCLUSIVE", "OPEN_CRITERION"
             redundant = tuple(f.refs[0] for f in live if f.verdict == "PASS" and f is not fact)
             rows.append(Coverage(target=t, verdict=verdict, reason=reason, evidence=fact, redundant=redundant))
         # Only a current pass established before the dependent observation can unlock it.
@@ -318,8 +356,7 @@ class Audit(Message):
         )
 
     def next(self, now: Stamp) -> Step:
-        step = self._planning()
-        if step and (step.stage != "design" or not self.gaps):
+        if step := self._grounding():
             return step
         rows = self._coverage(now)
         blocked = {g.ref for g in self.gaps}
@@ -335,7 +372,7 @@ class Audit(Message):
         )
         if pending:
             return Step(stage="execute", reason="Collect independent observations", targets=pending)
-        if step:
+        if not self.facts and (step := self._planning()):
             return step
         if not self.exploration and any(r.verdict == "PASS" for r in rows):
             return Step(
@@ -347,7 +384,7 @@ class Audit(Message):
 
     def review(self, now: Stamp) -> Step:
         """Return the host's decision after auditing, even if execution stopped early."""
-        if step := self._planning():
+        if step := self._grounding() or self._planning():
             return step
         rows = self._coverage(now)
         gaps = [r.target.check for r in rows if r.target.mandatory and r.verdict == "INCONCLUSIVE"]
@@ -368,6 +405,11 @@ class Audit(Message):
         )
         verdict = "FAIL" if failed else "PASS" if complete and not stop else "INCONCLUSIVE"
         gaps = list(self.gaps)
+        if decision.stage == "criteria":
+            if not self.criteria and not self.targets and not self.facts and not (stop or "").strip():
+                stop = "NEEDS_DECISION"
+            known = {g.ref for g in gaps} | set(self._disputed())
+            gaps.extend(Gap(ref=k, reason="UNCOVERED") for k in self._missing_design() if k not in known)
         if decision.stage in {"sources", "criteria", "design"}:
             reasons = {"sources": "UNVERIFIED_SOURCE", "criteria": "OPEN_CRITERION", "design": "UNCOVERED"}
             known = {g.ref for g in gaps}

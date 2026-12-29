@@ -68,7 +68,7 @@ def test_require_sources_revisions_grounding_and_mandatory_design():
         hypothesis = PLAN.model_copy(update={"sources": (RULE.model_copy(update={"kind": kind}),)})
         assert hypothesis.next(NOW).stage == "criteria"
         assert hypothesis.report(NOW).verdict == "INCONCLUSIVE"
-    assert PLAN.model_copy(update={"questions": ("Which seats?",)}).next(NOW).stage == "criteria"
+    assert PLAN.model_copy(update={"questions": ("Which seats?",)}).next(NOW).stage == "execute"
     for targets in ((), (TARGETS[0].model_copy(update={"mandatory": False}),)):
         incomplete = PLAN.model_copy(update={"targets": targets})
         assert incomplete.next(NOW).stage == "design"
@@ -87,14 +87,16 @@ def test_execution_then_exploration_then_mandatory_audit():
     assert good.next(NOW).stage == good.review(NOW).stage == "explore"
     assert good.report(NOW).verdict == "INCONCLUSIVE"
     with pytest.raises(RuntimeFailure):
-        good.skip_exploration("   ")
-    done = good.skip_exploration("No other observable state is exposed in this scope.")
+        good.skip_exploration("   ", NOW)
+    done = good.skip_exploration("No other observable state is exposed in this scope.", NOW)
     assert done.next(NOW).stage == "audit"
     assert done.review(NOW).stage == "report"
     assert done.report(NOW).verdict == "PASS"
     assert "Skipped" in done.report(NOW).text()
     assert done.report(NOW, stop="BUDGET_EXHAUSTED").verdict == "INCONCLUSIVE"
-    assert PLAN.skip_exploration("No time").report(NOW).verdict == "INCONCLUSIVE"
+    with pytest.raises(RuntimeFailure):
+        PLAN.skip_exploration("No time", NOW)
+    assert passed().next(NOW).stage == "explore"
 
 
 @pytest.mark.parametrize(
@@ -108,7 +110,9 @@ def test_execution_then_exploration_then_mandatory_audit():
     ],
 )
 def test_empty_expired_or_future_readings_cannot_complete(changes):
-    plan = PLAN.record(evidence("one", "a", **changes)).record(evidence("two", "b")).skip_exploration("Limited scope")
+    plan = PLAN.record(evidence("one", "a", **changes)).record(evidence("two", "b"))
+    with pytest.raises(RuntimeFailure):
+        plan.skip_exploration("Limited scope", NOW)
     report = plan.report(NOW)
     assert report.verdict == "INCONCLUSIVE"
     assert report.next.targets == ("one",)
@@ -179,7 +183,7 @@ def test_scopes_never_transfer(change):
 
 
 def test_reverting_a_binding_or_removing_a_check_cannot_resurrect_a_pass():
-    old = passed().skip_exploration("Isolated scope")
+    old = passed().skip_exploration("Isolated scope", NOW)
     revised = old.revised(PLAN.model_copy(update={"build": "other"}))
     assert revised.revised(PLAN).next(NOW).targets == ("one", "two")
     partial = PLAN.model_copy(update={"targets": TARGETS[:1]})
@@ -201,8 +205,12 @@ def test_unavailable_criterion_does_not_prevent_independent_work():
     audit = PLAN.model_copy(update={"criteria": (CRITERION, extra), "gaps": (Gap(reason="missing", ref="other"),)})
     assert audit.next(NOW).targets == ("one", "two")
     checked = audit.record(evidence("one", "a")).record(evidence("two", "b"))
-    assert checked.next(NOW).stage == "design"
-    assert checked.report(NOW).next.targets == ("other",)
+    assert checked.next(NOW).stage == "explore"
+    with pytest.raises(RuntimeFailure):
+        checked.skip_exploration("No additional risk", NOW)
+    stopped = checked.report(NOW, stop="NEEDS_DECISION")
+    assert stopped.verdict == "INCONCLUSIVE" and stopped.exploration is None
+    assert stopped.next.stage == "design" and stopped.next.targets == ("other",)
 
 
 def test_exploration_needs_prior_observation_and_report_records_missing_pins():
@@ -237,7 +245,7 @@ def test_expiry_blocks_previously_met_indirect_dependencies():
                 valid_until=NOW if target.check == "one" else LATER,
             )
         )
-    checked = plan.skip_exploration("Offline scope")
+    checked = plan.skip_exploration("Offline scope", EARLY)
     assert checked.report(EARLY).verdict == "PASS"
     expired = checked.report(NOW)
     assert expired.verdict == "INCONCLUSIVE"
@@ -248,11 +256,12 @@ def test_reordered_sources_cannot_hide_a_dropped_failure():
     change = Source(ref="change", kind="change", revision="v4", excerpt="Seat selection changed.")
     plan = PLAN.model_copy(update={"sources": (RULE, change), "pins": (*PLAN.pins, ("change", "v4"))})
     failed = plan.record(evidence("one", "bad", "FAIL", scope=plan.scope("one")))
-    done = failed.record(evidence("two", "good", scope=plan.scope("two"))).skip_exploration("Offline scope")
+    done = failed.record(evidence("two", "good", scope=plan.scope("two"))).skip_exploration("Offline scope", NOW)
     reversed_plan = plan.model_copy(update={"sources": (change, RULE), "pins": tuple(reversed(plan.pins))})
     assert done.revised(reversed_plan).report(NOW).verdict == "FAIL"
     dropped = done.revised(reversed_plan.model_copy(update={"targets": TARGETS[1:]}))
-    report = dropped.skip_exploration("Reviewed all current checks").report(NOW)
+    assert dropped.exploration is None
+    report = dropped.report(NOW)
     assert report.verdict == "INCONCLUSIVE" and report.next.targets == ("one",)
 
 
@@ -268,7 +277,7 @@ def test_dependent_reading_cannot_precede_its_prerequisite_even_when_both_are_fr
     dependent = TARGETS[1].model_copy(update={"prerequisites": ("one",)})
     plan = PLAN.model_copy(update={"targets": (dependent, TARGETS[0])})
     observed = plan.record(evidence("two", "too-early", scope=plan.scope("two"), observed_at=EARLY))
-    checked = observed.record(evidence("one", "later")).skip_exploration("Offline scope")
+    checked = observed.record(evidence("one", "later"))
     assert checked.report(NOW).checks[0].reason == "UNMET_DEPENDENCY"
     assert checked.report(NOW).verdict == "INCONCLUSIVE"
     assert checked.next(EARLY).stage != "execute"
@@ -285,3 +294,89 @@ def test_target_prerequisites_round_trip_and_reject_invalid_links():
         invalid = TARGETS[0].model_copy(update={"prerequisites": links})
         with pytest.raises(ValidationError):
             Audit(**(PLAN.model_dump() | {"targets": (invalid, dependent)}))
+
+
+def test_unbound_requirement_without_a_gap_still_allows_the_ready_check():
+    other = CRITERION.model_copy(update={"name": "refund"})
+    audit = PLAN.model_copy(update={"criteria": (CRITERION, other), "targets": TARGETS[:1]})
+    assert audit.next(NOW).targets == ("one",)
+    checked = audit.record(evidence("one", "first"))
+    assert checked.next(NOW).stage == "explore"
+    with pytest.raises(RuntimeFailure):
+        checked.skip_exploration("No additional risk", NOW)
+    done = checked.explore("Does a second session agree?", evidence("one", "second-session"), NOW)
+    assert done.next(NOW).stage == "audit"
+    assert done.review(NOW).targets == ("refund",)
+    assert done.report(NOW).verdict == "INCONCLUSIVE"
+    assert done.report(NOW).gaps == (Gap(ref="refund", reason="UNCOVERED"),)
+
+
+def test_disputed_criterion_cannot_supply_a_pass_or_hide_other_coverage_gaps():
+    other = CRITERION.model_copy(update={"name": "refund"})
+    missing = CRITERION.model_copy(update={"name": "duration"})
+    second = TARGETS[1].model_copy(update={"criterion": "refund"})
+    audit = PLAN.model_copy(
+        update={
+            "criteria": (CRITERION, other, missing),
+            "targets": (TARGETS[0], second),
+            "questions": ("Is the refund immediate?",),
+            "gaps": (Gap(reason="open_question", ref="refund"),),
+        }
+    )
+    assert audit.next(NOW).targets == ("one",)
+    checked = audit.record(evidence("two", "ambiguous", scope=audit.scope("two"))).record(evidence("one", "first"))
+    assert checked.next(NOW).targets == ("one",)
+    report = checked.report(NOW, stop="NEEDS_DECISION")
+    assert report.verdict == "INCONCLUSIVE" and report.checks[1].verdict == "INCONCLUSIVE"
+    assert report.next.stage == "criteria" and report.next.targets == ("refund",)
+    assert Gap(reason="UNCOVERED", ref="duration") in report.gaps
+
+
+def test_skip_requires_current_complete_evidence_and_cannot_be_banked():
+    first = PLAN.record(evidence("one", "first"))
+    complete = first.record(evidence("two", "second"))
+    blocked = complete.model_copy(update={"gaps": (Gap(reason="NO_FIXTURE", ref="two"),)})
+    questioning = complete.model_copy(update={"questions": ("Does the release window matter?",)})
+    for audit, at in ((PLAN, NOW), (first, NOW), (blocked, NOW), (questioning, NOW), (complete, LATER)):
+        with pytest.raises(RuntimeFailure) as error:
+            audit.skip_exploration("No additional risk", at)
+        assert error.value.code == "EXPLORATION_NOT_READY" and audit.exploration is None
+    assert complete.report(NOW).verdict == "INCONCLUSIVE"
+    assert complete.next(NOW).stage == "explore"
+    skipped = complete.skip_exploration("There is only one supported channel.", NOW)
+    assert skipped.next(NOW).stage == "audit"
+    assert skipped.report(NOW, stop="AUDIT_UNAVAILABLE").verdict == "INCONCLUSIVE"
+    assert skipped.report(NOW).verdict == "PASS"
+    assert skipped.record(evidence("one", "new")).next(NOW).stage == "explore"
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_reopening_a_question_cancels_the_skip_even_after_resolution(linked):
+    done = passed().skip_exploration("All approved fixtures were used.", NOW)
+    gaps = (Gap(reason="open_question", ref="reserve"),) if linked else ()
+    opened = done.revised(PLAN.model_copy(update={"questions": ("Which seats?",), "gaps": gaps}))
+    assert opened.exploration is None and opened.review(NOW).stage == "criteria"
+    closed = opened.revised(PLAN)
+    assert closed.next(NOW).stage == "explore" and closed.report(NOW).verdict == "INCONCLUSIVE"
+
+
+def test_named_question_waits_for_an_answer_and_generic_stop_preserves_missing_design():
+    extra = CRITERION.model_copy(update={"name": "refund"})
+    partial = passed().model_copy(update={"criteria": (CRITERION, extra), "questions": ("What is the deadline?",)})
+    generic = partial.report(NOW, stop="NEEDS_DECISION")
+    assert generic.next.stage == "design" and generic.next.targets == ("refund",)
+    linked = partial.model_copy(update={"gaps": (Gap(reason="open_question", ref="refund"),)})
+    pending = linked.report(NOW, stop="NEEDS_DECISION")
+    assert pending.next.stage == "criteria" and pending.next.targets == ("refund",)
+    assert pending.verdict == generic.verdict == "INCONCLUSIVE"
+
+
+def test_explained_empty_analysis_and_missing_input_remain_distinct():
+    empty = START.model_copy(update={"sources": (RULE,)})
+    assert empty.report(NOW).stop == empty.report(NOW, stop="  ").stop == "NEEDS_DECISION"
+    reason = "The change only corrects punctuation."
+    explained = empty.report(NOW, stop=reason)
+    assert explained.verdict == "INCONCLUSIVE" and explained.stop == reason
+    missing = START.report(NOW, stop=reason)
+    assert missing.next.stage == "sources" and missing.verdict == "INCONCLUSIVE"
+    assert missing.gaps == (Gap(ref="policy", reason="UNVERIFIED_SOURCE"),)

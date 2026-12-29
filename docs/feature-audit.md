@@ -6,6 +6,7 @@ seats. It needs no credentials, browser, service or model.
 
 ```sh
 uv run --frozen --offline python examples/autonomous/feature_cycle.py
+uv run --frozen --offline python examples/autonomous/feature_cycle.py --partial
 ```
 
 With a cold cache both checks pass. Exploration asks whether a cached zero
@@ -15,6 +16,14 @@ release twice. Both readings contradict the rule. The report says
 `FAIL  2/2 mandatory checked`. The empty-seat check still uses its first reading.
 Evidence IDs vary per run. Each ID identifies the digest of an actual journal
 record. The example removes its temporary directory on exit.
+
+With `--partial`, a verified waitlist requirement has no scenario. The host
+observes the empty counter once, then explores a different, newly assigned
+subject. It checks every journal event against the collected references.
+The audit routes only the waitlist requirement back to design. The unchanged
+proposal stops the cycle with `NO_PROGRESS` and an `INCONCLUSIVE` verdict.
+The mandatory count describes bound checks. Inspect the gaps for requirements
+that have no check yet.
 
 ## Use the decision API on its own
 
@@ -46,7 +55,7 @@ fact = Evidence(check="held", scope=scope, refs=("journal-1",), observed_at=now,
                 verdict="PASS", reason="Reservation still holds.")
 audit = audit.record(fact)
 assert audit.next(now).stage == "explore"
-audit = audit.skip_exploration("The offline fixture exposes only one seat and one session.")
+audit = audit.skip_exploration("The offline fixture exposes only one seat and one session.", now)
 assert audit.next(now).stage == "audit"
 assert audit.review(now).stage == "report"
 print(audit.report(now).text())
@@ -80,7 +89,7 @@ There is no automatic dispatch, authorization or retry.
 | `criteria` | Confirm behaviors and resolve questions. Changes and context only inform risk. |
 | `design` | Bind at least one mandatory check per criterion. Compare a replacement with `audit.revised(plan)`. |
 | `execute` | Use only the selected check IDs. Record local blockers as `Gap(reason=..., ref=check_id)` so independent observations can continue. |
-| `explore` | Investigate an adjacent risk with `audit.explore(question, fresh_fact, now)` or give a nonblank reason to skip. |
+| `explore` | Investigate an adjacent risk with `audit.explore(question, fresh_fact, now)` or request an eligible skip with `audit.skip_exploration(reason, now)`. |
 | `audit` | Call `audit.review(now)`. An unresolved obligation returns to design. A confirmed failure closes the question. |
 | `report` | Render `audit.report(now)`. The report always audits again, even on early exit. |
 
@@ -97,14 +106,41 @@ Pass the actual sequence of decisions as `steps=tuple(steps)` to retain
 the path and reasons for returning to design. A host error should stop
 the loop with a safe reason code and the last verified state.
 
+## Questions, stops and fresh evidence
+
+`next(now)` can select an independent check before other scenarios are ready.
+Source verification and prerequisites still come first. Free questions remain
+visible in `questions`. To dispute a particular expectation, the host supplies
+`Gap(reason="open_question", ref=criterion.name)`. This withholds credit for
+that criterion and routes review to `criteria`. Other missing scenarios remain
+visible. A generic stop leaves an uncovered requirement at `design`.
+
+The experimental Python method `skip_exploration(reason, now)` now requires
+the host's current UTC timestamp. It raises `EXPLORATION_NOT_READY` unless
+review offers exploration with current, conclusive mandatory evidence and
+no open questions or gaps. New evidence or a reopened question invalidates
+a previous skip. After an accepted skip, call `next(now)` and perform the
+audit. With incomplete coverage, explore using a fresh verified reading or
+stop with a reason such as `report(now, stop="NEEDS_DECISION")`.
+
+If verified inputs yield no criteria, report the host's explanation in
+`stop`. An unexplained empty analysis needs a decision. Neither can pass,
+and missing sources still require verification. If the host's audit is
+unavailable, use `report(now, stop="AUDIT_UNAVAILABLE")`. A confirmed
+failure still takes precedence. Use `revised` for actual changes to the
+approved design. Retain the original report and the unchanged observations.
+
 ## Connect existing hosts
 
 - For [FeatureAgent](feature-design.md), use `from_feature` in
   `qa_autonomous.feature.audit_inputs` with the inspected task, run ID, build,
   independent source pins and preassigned subject IDs by case. Pass
   `observe=step.targets` to `agent.execute` for an observation-only subset.
-  It rechecks the full design, sources and inventory, disables all fixture
-  transitions and requires already prepared subjects. A partial result
+  The agent and executor recheck the full design, sources and inventory.
+  A missing scenario, free question or invalid binding on another identified
+  case can leave a selected read available. Ambiguous case names, missing
+  sources and invalid selected bindings block the read. Targeted observations
+  disable fixture transitions and require already prepared subjects. A partial result
   cannot establish a full pass. Pass `oracle=host.oracle` and
   `verify=host.verify` to `collect`. The oracle recomputes the expected value
   from the approved objective and vector independently of the outcome.
