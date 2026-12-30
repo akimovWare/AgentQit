@@ -3,15 +3,37 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Literal, Self
+from typing import Literal, Self, get_args
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
-from qa_autonomous.sdk.basis import Basis
+from qa_autonomous.sdk.basis import Basis, RefKind
 from qa_autonomous.sdk.messages import Count, Id, Message, Positive, Text, UniqueJSON, rejected
 
 type Stage = Literal["sources", "criteria", "design", "execute", "explore", "audit", "report"]
 type Status = Literal["active", "completed", "skipped", "reopened", "resumed", "needs_decision", "facts_only"]
+SkipReason = Literal["empty_scope", "already_checked", "no_test_target", "no_extra_risk", "ledger_only"]
+GapReason = Literal["unavailable", "needs_answer", "not_checked"]
+ReturnReason = Literal["new_fact", "new_question"]
+
+_SKIP_REASON: dict[Stage, SkipReason] = {
+    "sources": "empty_scope",
+    "criteria": "already_checked",
+    "design": "no_test_target",
+    "execute": "no_test_target",
+    "explore": "no_extra_risk",
+    "audit": "already_checked",
+    "report": "ledger_only",
+}
+
+
+def skip_reason(stage: Stage) -> SkipReason:
+    """Return the explanation for a proposed omission. The state decides availability."""
+    return _SKIP_REASON[stage]
+
+
+def _matches_return(reason: str | None, kind: RefKind | None) -> bool:
+    return (reason, kind) in (("new_fact", "fact"), ("new_question", "question"))
 
 
 class Step(Message):
@@ -26,6 +48,42 @@ class Proposal(UniqueJSON, Message):
     ref: Id | None = None
     action: Literal["select", "complete", "skip", "revisit", "needs_decision"] = "select"
     reason: Text | None = None
+    ref_kind: RefKind | None = Field(default=None, exclude_if=lambda kind: kind is None)
+
+    @classmethod
+    def from_reason(
+        cls,
+        stage: Stage,
+        reason: Literal["artifacts"] | GapReason | ReturnReason | SkipReason,
+        ref: str | None = None,
+        *,
+        check: str | None = None,
+        ref_kind: RefKind | None = None,
+    ) -> Self:
+        """Translate a compact reason into a proposal without authorizing the action."""
+        if reason == "artifacts":
+            action = "complete"
+        elif reason in get_args(GapReason):
+            action = "needs_decision"
+        elif reason in get_args(ReturnReason):
+            action = "revisit"
+            if ref is None or not _matches_return(reason, ref_kind):
+                ref = ref_kind = None
+        elif reason in get_args(SkipReason):
+            action = "skip"
+            if reason != _SKIP_REASON.get(stage):
+                reason = None
+        else:
+            raise ValueError("Unknown stage proposal reason")
+        return cls(stage=stage, action=action, check=check, ref=ref, reason=reason, ref_kind=ref_kind)
+
+    @model_validator(mode="after")
+    def typed_return(self) -> Self:
+        if self.ref_kind is not None and (
+            self.action != "revisit" or self.ref is None or not _matches_return(self.reason, self.ref_kind)
+        ):
+            raise ValueError("A typed return requires a matching reason and reference")
+        return self
 
 
 class Observation(UniqueJSON, Basis):
@@ -54,11 +112,14 @@ class StageEvent(UniqueJSON, Message):
     reason: Text
     check: Id | None = None
     ref: Id | None = None
+    ref_kind: RefKind | None = Field(default=None, exclude_if=lambda kind: kind is None)
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
         if self.status == "facts_only" and self.stage not in {"audit", "report"}:
             raise ValueError("Only audit and report summaries can be omitted")
+        if self.ref_kind is not None and (self.status != "reopened" or not _matches_return(self.reason, self.ref_kind)):
+            raise ValueError("A typed return requires a matching reason")
         if not self.reason.strip() or (self.status == "reopened" and self.ref is None):
             raise ValueError("Explain each decision and cite a basis for a return")
         if self.stage == "execute" and self.status == "reopened" and self.check is None:
@@ -66,6 +127,17 @@ class StageEvent(UniqueJSON, Message):
         if self.ref and self.status not in {"reopened", "completed"}:
             raise ValueError("Only a return or completion can cite a reference")
         return self
+
+    def payload(self) -> dict[str, object]:
+        """Keep the original decision. Its position belongs to the host journal."""
+        return self.model_dump(mode="json", exclude={"order"})
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, object], *, order: int) -> Self:
+        """Restore a decision at the verified position supplied by the host."""
+        if not isinstance(payload, Mapping) or "order" in payload:
+            raise ValueError("Supply the event payload without a journal position")
+        return cls.model_validate({**payload, "order": order})
 
     def step(self) -> Step:
         return Step(stage=self.stage, reason=self.reason, targets=(self.check,) if self.check else ())
@@ -81,6 +153,7 @@ class StageEvent(UniqueJSON, Message):
             not previous
             or source.order <= previous.order
             or source.check != self.check
+            or (self.ref_kind is not None and source.kind != self.ref_kind)
             or (source.kind == "question" and source.turn >= self.turn)
         ):
             raise rejected("FRESH_BASIS_REQUIRED")

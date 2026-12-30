@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from typing import Literal, Self
 
 from qa_autonomous.feature.audit import Audit, Evidence, Report
-from qa_autonomous.sdk.basis import Basis, fresh_bases
+from qa_autonomous.sdk.basis import Basis, RefKind, fresh_bases
 from qa_autonomous.sdk.basis import fresh_basis as fresh_basis
 from qa_autonomous.sdk.design import Fingerprint
 from qa_autonomous.sdk.messages import Count, Id, Message, Stamp, Text, UniqueJSON, digest, rejected, utc_now
@@ -243,9 +243,15 @@ class Workflow(Message):
                     eligible=True,
                 )
 
-    def bases(self, check: str | None, now: Stamp, *, stage: Stage = "explore") -> tuple[str, ...]:
+    def bases(
+        self, check: str | None, now: Stamp, *, stage: Stage = "explore", kind: RefKind | None = None
+    ) -> tuple[str, ...]:
         return fresh_bases(
-            self._events(check, now), check=check, revision=self.audit.revision, after=self._boundaries().get(stage)
+            self._events(check, now),
+            check=check,
+            revision=self.audit.revision,
+            after=self._boundaries().get(stage),
+            kind=kind,
         )
 
     def next(self, now: Stamp) -> Step:
@@ -274,7 +280,7 @@ class Workflow(Message):
                 row and row.verdict == "INCONCLUSIVE" and any(target in c.affected for c in self.audit.challenges)
             ),
             visited=stage in positions,
-            bases=self.bases(check, now, stage=stage) if proposal.ref else (),
+            bases=self.bases(check, now, stage=stage, kind=proposal.ref_kind) if proposal.ref else (),
         )
         audit = self.audit.reopen_exploration(check, now) if proposal.ref else self.audit
         if target:
