@@ -81,14 +81,14 @@ source revision.
 ## Install a built wheel
 
 ```sh
-uv tool install --python 3.12 /absolute/path/to/agentqit-0.3.0-py3-none-any.whl
+uv tool install --python 3.12 /absolute/path/to/agentqit-0.3.1-py3-none-any.whl
 ```
 
 For all optional SDKs in a locally built source wheel, use the wheel
 filename produced by that checkout. The example uses its current version.
 
 ```sh
-uv tool install --python 3.12 'agentqit[full] @ file:///absolute/path/to/agentqit-0.3.0-py3-none-any.whl'
+uv tool install --python 3.12 'agentqit[full] @ file:///absolute/path/to/agentqit-0.3.1-py3-none-any.whl'
 qa browser install --headless-only
 ```
 
@@ -123,7 +123,7 @@ while testing a local wheel, run the following in a disposable environment.
 ```sh
 uv venv /tmp/agentqit-check --python 3.12
 uv pip install --python /tmp/agentqit-check/bin/python \
-  'agentqit[postgres,kafka,s3,protobuf] @ file:///absolute/path/to/agentqit-0.3.0-py3-none-any.whl'
+  'agentqit[postgres,kafka,s3,protobuf] @ file:///absolute/path/to/agentqit-0.3.1-py3-none-any.whl'
 /tmp/agentqit-check/bin/qa workspace doctor OPERATION --workspace /absolute/path/to/workspace
 ```
 
