@@ -177,6 +177,16 @@ provide before/after YAML, describe the offline validation command, and explain
 rollback. Migration tools must write a new file or require explicit opt-in and a backup.
 The v1 schema has no migration command.
 
+## Patch 0.3.1
+
+The [stage API](stage-decisions.md#compact-reasons) adds optional compact
+reasons and position-independent event payloads. Existing proposals and
+stage events omit `ref_kind` by default. A typed return includes this
+field, so use the matching SDK on both sides before enabling it. An older
+strict reader rejects the additional field. Finish ongoing runs on their
+original version. The host still owns its journal and no stored data is
+migrated. The matching Orders and Meadow examples pin `agentqit==0.3.1`.
+
 ## Upgrading to 0.3.0
 
 The 0.2.x constraint `>=0.2,<0.3` excludes this release. To upgrade, use

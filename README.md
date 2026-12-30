@@ -15,7 +15,7 @@ Works with your existing coding agent through CLI or local MCP. Python 3.12,
 
 ## Try a QA run offline
 
-AgentQit 0.3.0 includes [`qa auto`](docs/autonomous.md) and the
+AgentQit 0.3.1 includes [`qa auto`](docs/autonomous.md) and the
 [Python stage API](docs/stage-decisions.md). After installation, run the
 built-in observatory demo in a private directory.
 

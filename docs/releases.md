@@ -69,10 +69,10 @@ Complete [fresh installation checks](verification.md) outside the checkout, then
 commit the release source and verify identity:
 
 ```sh
-uv run python tools/release_check.py dist --version 0.3.0
+uv run python tools/release_check.py dist --version 0.3.1
 ```
 
-Use a dated heading such as `## 0.3.0 - 2026-12-29` below `## Unreleased`.
+Use a dated heading such as `## 0.3.1 - 2026-12-30` below `## Unreleased`.
 The check requires a clean source tree, matching version and changelog metadata,
 and an exact runtime dependency in both Orders and the Meadow provider.
 It validates wheel source bytes/import origins, sdist contents, archive identity,

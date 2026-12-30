@@ -103,6 +103,19 @@ def test_public_selector_is_strict_and_rejects_duplicate_references_in_either_or
     assert not fresh_basis("F", (general,), **options)
 
 
+def test_typed_return_checks_the_host_kind_without_hiding_duplicate_references():
+    duplicate = F.model_copy(update={"kind": "question", "order": 4})
+    for history in ((F, duplicate), (duplicate, F)):
+        assert not fresh_bases(history, check="A", revision="v1", after=2, kind="fact")
+    flow = resume(FLOW.context(F.model_copy(update={"order": 8})))
+    wrong = Proposal.from_reason("explore", "new_question", "F", check="A", ref_kind="question")
+    assert denied(flow, wrong) == "FRESH_BASIS_REQUIRED"
+    right = Proposal.from_reason("explore", "new_fact", "F", check="A", ref_kind="fact")
+    updated, step = flow.propose(right, NOW)
+    assert step.stage == "explore" and step.targets == ("A",)
+    assert denied(resume(updated), right) == "FRESH_BASIS_REQUIRED"
+
+
 @pytest.mark.parametrize("check", ["A", None])
 def test_context_reopens_once_only_and_rejection_does_not_move_the_boundary(check):
     flow = resume(FLOW.context(F.model_copy(update={"check": check, "order": 8})))

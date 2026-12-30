@@ -5,7 +5,7 @@ The built-in providers are deterministic. They do not contact a model or a live 
 The observatory has two slots. An open slot should accept reservations. A maintenance
 slot must reject them.
 
-The 0.3.0 wheel includes these commands and the [stage API](stage-decisions.md).
+The 0.3.1 wheel includes these commands and the [stage API](stage-decisions.md).
 Get the `examples/` files from the matching source distribution or checkout.
 For requirements, changes and explicit test factors, use [feature design](feature-design.md).
 For a live integration, supply a trusted host, a decision provider and authorized

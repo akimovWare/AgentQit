@@ -1,6 +1,8 @@
 """One plan, a verified receipt shared by two checks and a separate review."""
 
-from qa_autonomous.sdk.stages import Observation, Proposal, Work, project
+import json
+
+from qa_autonomous.sdk.stages import Observation, Proposal, StageEvent, Work, project, skip_reason
 
 
 def run():
@@ -28,12 +30,18 @@ def run():
     journal = (*plan.events, *execution.events, receipt)
     state = project(journal, revision="v3", budget=2, work=work.model_copy(update={"turn": 2}))
     proposals = (
-        Proposal(stage="explore", action="skip", check=None, reason="Only one reader exists."),
-        Proposal(stage="report", action="skip", check=None, reason="Show just the receipts."),
+        Proposal.from_reason("execute", "artifacts"),
+        Proposal.from_reason("explore", skip_reason("explore")),
+        Proposal.from_reason("report", skip_reason("report")),
     )
     turn = state.advance(proposals, finish=True)
     assert turn.review_required and turn.next.stage == "audit"
-    journal += turn.events
+    # This host saves one JSON array and recovers positions from the journal on restart.
+    saved = json.dumps([event.payload() for event in turn.events])
+    journal += tuple(
+        StageEvent.from_payload(payload, order=position)
+        for position, payload in enumerate(json.loads(saved), len(journal) + 1)
+    )
 
     # Only the host can supply a verified result from an independent review.
     reviewed = work.model_copy(update={"turn": 3, "audit_ready": True})

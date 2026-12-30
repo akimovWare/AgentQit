@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-30
+
+- Use [compact reasons](docs/stage-decisions.md#compact-reasons) to propose
+  completion, a return, a limitation or an omission. Typed returns check
+  the cited fact or question when deciding and replaying a turn.
+- Store [stage decisions](docs/stage-decisions.md#store-one-decision-per-journal-entry)
+  directly with `StageEvent.payload()`. Restore each event with
+  `StageEvent.from_payload(payload, order=position)` at its host journal position.
+
 ## 0.3.0 - 2026-12-29
 
 - Try [`qa auto`](docs/autonomous.md) offline. Pause and resume a synthetic

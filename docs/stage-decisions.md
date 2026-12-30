@@ -150,7 +150,7 @@ audit. Tasks without a plan can proceed directly to the coverage check.
 
 ## Planner choices and replay
 
-Only `Proposal(stage, check, ref=None, action="select", reason=None)`
+Only `Proposal(stage, check, ref=None, action="select", reason=None, ref_kind=None)`
 crosses the model boundary. Use `Proposal.model_validate_json` on raw input.
 Stages are `sources`, `criteria`, `design`, `execute`, `explore`, `audit` and
 `report`. The available actions are `select`, `complete`, `needs_decision`,
@@ -190,6 +190,59 @@ or `status="needs_decision"` for a limitation. An objection to wording
 can resume execution with the same receipt. An evidence challenge requires
 withdrawing that verification until a new admissible reading exists.
 A renewed exploration skip still requires fresh review.
+
+## Compact reasons
+
+Hosts that exchange short reason codes can use
+`Proposal.from_reason(stage, reason, ref=None, *, check=None, ref_kind=None)`.
+It creates an ordinary proposal for `plan` or `advance`. The current state
+still decides whether the proposal is available. Import `SkipReason`,
+`GapReason`, `ReturnReason` and `skip_reason` from `qa_autonomous.sdk.stages`.
+Use `typing.get_args` on a reason type to list its codes.
+
+| Reason | Requested action |
+| --- | --- |
+| `artifacts` | `complete` |
+| `unavailable`, `needs_answer`, `not_checked` | `needs_decision` |
+| `new_fact`, `new_question` | `revisit` with the matching observation kind |
+| `skip_reason(stage)` | `skip`, subject to the existing omission rules |
+
+Use the host's verified observation to supply the reference and its kind.
+This request revisits execution after a new observation on a previously
+visited check.
+
+```python
+request = Proposal.from_reason("execute", "new_fact", receipt.ref,
+                               check=receipt.check, ref_kind=receipt.kind)
+turn = state.advance((request,))
+```
+
+An unknown code or a non-null `ref_kind` on any other action raises
+`ValueError`. A known skip code for the wrong stage
+produces a skip without a reason, so the turn can return `SKIP_REASON_REQUIRED`
+in proposal order. A missing or mismatched kind leaves the return without
+a reference. Even a matching declaration must agree with the observation in
+the journal. The SDK preserves `ref_kind` on typed returns across serialization
+and checks it again during replay. Ordinary proposals without `ref_kind`
+keep their free-form reasons, even when the text happens to match a code.
+
+## Store one decision per journal entry
+
+In memory, pass the accepted `StageEvent` objects directly to `project`.
+When the journal owns positions, store `event.payload()` once alongside
+the host's metadata. It contains the original decision, revision, turn and
+any reference. Render human-readable summaries from that decision.
+Recover the event with `StageEvent.from_payload(payload, order=position)`
+using its actual positive position in the authenticated stream. Other host
+entries can leave gaps. An embedded `order` is rejected even if it matches.
+Keep refusals in proposal order, outside the stream of accepted decisions.
+
+The [offline example](../examples/autonomous/stage_decisions.py) stores a
+batch and resumes from its positions. A host must check the run and revision
+against its own records, keep event order and reject duplicate keys when
+decoding its journal. Supply facts and questions as `Observation` objects
+with their current eligibility. A withdrawn basis still explains an earlier
+return. Removing the cited observation breaks replay.
 
 ## Trust boundary
 

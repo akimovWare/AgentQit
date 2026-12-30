@@ -5,11 +5,13 @@ from typing import Literal
 
 from qa_autonomous.sdk.messages import Id, Message, Positive
 
+RefKind = Literal["fact", "question"]
+
 
 class Basis(Message):
     """A host projection. Order is the original event position, eligibility is current."""
 
-    kind: Literal["fact", "question"]
+    kind: RefKind
     ref: Id
     check: Id | None
     revision: Id
@@ -18,7 +20,13 @@ class Basis(Message):
 
 
 def fresh_bases(
-    events: Iterable[Basis], *, check: str | None, revision: str, after: int | None, used: Collection[str] = ()
+    events: Iterable[Basis],
+    *,
+    check: str | None,
+    revision: str,
+    after: int | None,
+    used: Collection[str] = (),
+    kind: RefKind | None = None,
 ) -> tuple[str, ...]:
     """Return unambiguous references in event order, strictly after a host decision."""
     if type(after) is not int or after < 0:
@@ -27,6 +35,7 @@ def fresh_bases(
     for event in events:
         if (
             event.ref not in positions
+            and (kind is None or event.kind == kind)
             and event.check == check
             and event.revision == revision
             and event.eligible

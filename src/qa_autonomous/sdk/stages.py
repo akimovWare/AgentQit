@@ -11,7 +11,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from qa_autonomous.sdk._stage_projection import Projection as _Projection
 from qa_autonomous.sdk._stage_projection import reread as reread
-from qa_autonomous.sdk.basis import fresh_bases
+from qa_autonomous.sdk.basis import RefKind, fresh_bases
 from qa_autonomous.sdk.messages import Count, Id, rejected
 from qa_autonomous.sdk.stage_contracts import (
     Decisions,
@@ -25,6 +25,10 @@ from qa_autonomous.sdk.stage_contracts import (
     Turn,
     Work,
 )
+from qa_autonomous.sdk.stage_contracts import GapReason as GapReason
+from qa_autonomous.sdk.stage_contracts import ReturnReason as ReturnReason
+from qa_autonomous.sdk.stage_contracts import SkipReason as SkipReason
+from qa_autonomous.sdk.stage_contracts import skip_reason as skip_reason
 from qa_runtime.errors import RuntimeFailure
 
 
@@ -125,7 +129,7 @@ class State(_Projection):
     def progress(self) -> Progress:
         return _coverage(self)
 
-    def bases(self, stage: Stage, check: str | None) -> tuple[str, ...]:
+    def bases(self, stage: Stage, check: str | None, *, kind: RefKind | None = None) -> tuple[str, ...]:
         boundary = self.latest.get(stage)
         if not boundary or (stage == "execute" and check is None):
             return ()
@@ -134,7 +138,7 @@ class State(_Projection):
             refs = refs & self.work.visible_refs
         visible = (self.observations[key] for key in refs)
         available = (o for o in visible if o.kind != "question" or o.turn < self.work.turn)
-        return fresh_bases(available, check=check, revision=self.revision, after=boundary.order)
+        return fresh_bases(available, check=check, revision=self.revision, after=boundary.order, kind=kind)
 
     def next(self) -> Step:
         if not self.budget:
@@ -183,6 +187,7 @@ class State(_Projection):
         *,
         check: str | None = None,
         ref: str | None = None,
+        ref_kind: RefKind | None = None,
         order: int | None = None,
     ) -> StageEvent:
         return StageEvent(
@@ -191,6 +196,7 @@ class State(_Projection):
             reason=reason,
             check=check,
             ref=ref,
+            ref_kind=ref_kind,
             revision=self.revision,
             order=order or self.position + 1,
             turn=self.work.turn,
@@ -330,15 +336,20 @@ class State(_Projection):
         status = self._status(stage)
         if status in {"completed", "skipped"} and not proposal.ref:
             raise rejected("FRESH_BASIS_REQUIRED")
-        bases = self.bases(stage, proposal.check) if proposal.ref else ()
+        bases = self.bases(stage, proposal.check, kind=proposal.ref_kind) if proposal.ref else ()
         last = self.latest.get(stage)
         visited = status == "reopened" or bool(last and last.status == "active" and last.check)
         choice = select(proposal, self.next(), visited=visited, bases=bases, pending=proposal.check in self.rechecks)
         reason = choice.reason
-        if proposal.ref and self.observations[proposal.ref].kind == "question":
+        if proposal.ref and not proposal.ref_kind and self.observations[proposal.ref].kind == "question":
             reason = f"New question {proposal.ref}. {reason}"[:500]
         return self._event(
-            stage, "reopened" if proposal.ref else "active", reason, check=proposal.check, ref=proposal.ref
+            stage,
+            "reopened" if proposal.ref else "active",
+            reason,
+            check=proposal.check,
+            ref=proposal.ref,
+            ref_kind=proposal.ref_kind,
         )
 
     def plan(self, proposals: Iterable[Proposal] = ()) -> Decisions:
