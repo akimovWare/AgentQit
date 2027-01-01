@@ -200,3 +200,12 @@ async def test_long_poll_evidence_spans_pages(monkeypatch):
     monkeypatch.setattr(runner, "call", read)
     page = await runner.evidence(None, "local")
     assert page["attempts"] == list(range(130))
+
+
+@pytest.mark.parametrize("claim", [PASS, FAIL])
+def test_missing_final_ui_cannot_be_replaced_by_a_valid_api_result(claim):
+    facts = observations()
+    assert facts[-2].data["body"]["status"] == "CANCELLED"
+    assert score(facts[:-1], claim) == "unsupported"
+    facts[-1].data["text_truncated"] = True
+    assert score(facts, claim) == "missing_evidence"

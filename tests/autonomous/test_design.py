@@ -141,3 +141,30 @@ async def test_cosmetic_changes_do_not_restart_refinement(feature):
 
     stopped = await design(feature, Rewrite())
     assert stopped.iterations == 2 and stopped.gaps
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("updated", [False, True], ids=["stale-factors", "reviewed-factors"])
+async def test_requirement_changes_from_three_to_ten_credits(updated):
+    # The independent reference comes from the revised acceptance criterion.
+    # Full coverage of a supplied factor table alone cannot establish it.
+    brief = json.loads(EXAMPLE.read_bytes())
+    brief["sources"][0].update(
+        revision="r5",
+        excerpt="An evening tour requires a pass and at least 10 remaining credits.",
+    )
+    brief["sources"][1].update(revision="b18", excerpt="The credit threshold changed from 3 to 10.")
+    if updated:
+        brief["objectives"][0]["factors"][0].update(boundary=10, levels=[9, 10, 11])
+    feature = Feature.model_validate_json(json.dumps(brief))
+    result = await design(feature, TableDesigner())
+    with_pass = set()
+    for case in result.proposal.cases:
+        values = {item.name: item.value for item in case.vector.values}
+        if values["passes"] == 1:
+            with_pass.add(values["credits"])
+    missing = {9, 10, 11} - with_pass
+    if updated:
+        assert not missing and not result.gaps
+    else:
+        assert missing == {9, 10, 11}

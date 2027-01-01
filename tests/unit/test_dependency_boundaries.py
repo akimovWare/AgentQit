@@ -44,7 +44,7 @@ def test_runtime_and_interface_import_boundaries():
         if module.split(".")[0] == "qa_autonomous":
             assert not roots & {"qa_cli", "qa_mcp"}, module
         if module.split(".")[0] == "qa_mcp":
-            assert "qa_cli" not in roots, module
+            assert not roots & {"qa_cli", "qa_autonomous"}, module
         assert "qa_cli.app" not in imports, module
 
 
@@ -67,3 +67,35 @@ def test_generic_auth_token_keys_are_redacted_recursively():
         "teamAuthToken": "***",
         "nested": {"auth-token": "***"},
     }
+
+
+def test_python_consumer_plans_without_agent_or_interfaces(tmp_path):
+    import subprocess
+    import sys
+
+    program = """
+import asyncio
+import sys
+
+
+class RuntimeOnly:
+    def find_spec(self, fullname, path, target=None):
+        if fullname.split(".")[0] in {"qa_autonomous", "qa_cli", "qa_mcp"}:
+            raise AssertionError(fullname)
+
+
+sys.meta_path.insert(0, RuntimeOnly())
+from qa_runtime.api import AgentQit, ResultStatus
+
+
+async def main():
+    async with AgentQit(sys.argv[1], env={}) as client:
+        result = await client.plan("items.get", {"itemId": "sample"})
+        assert result.status == ResultStatus.SUCCESS
+        assert result.result["network_checked"] is False
+
+
+asyncio.run(main())
+"""
+    manifest = SOURCE.parent / "tests/fixtures/compatibility/v1/agentqit.yaml"
+    subprocess.run([sys.executable, "-I", "-c", program, str(manifest)], cwd=tmp_path, check=True, timeout=20)

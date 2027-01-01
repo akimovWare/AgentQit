@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Label [observatory demos](docs/autonomous.md#which-goals-can-run) in plans,
+  status and reports. Unsupported goals stop before provider or state access.
+  See the [upgrade notes](docs/compatibility.md#observatory-demo-after-031).
+- Load a [versioned product map](docs/product-knowledge.md) from the Orders
+  plugin and check references against its local sources and catalog.
+- Compare [scripted Orders trials](docs/orders-evaluation.md) against a
+  recorded baseline and exercise missing, stale and unrelated evidence.
+
 ## 0.3.1 - 2026-12-30
 
 - Use [compact reasons](docs/stage-decisions.md#compact-reasons) to propose

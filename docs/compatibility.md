@@ -21,11 +21,22 @@ See [verification](verification.md).
 | Operation catalog | `apiVersion: qa.runtime/v1` | Existing declarations remain accepted in 0.3.x |
 | [Python embedding](python-api.md) | `qa.python/v1` | Documented imports, calls and defaults remain compatible in 0.3.x |
 | CLI/MCP/Python results | `schema_version: "1.0"` | Envelope fields, meanings, exit codes, and uncertain-outcome semantics remain compatible in 0.3.x |
+| [Product knowledge](product-knowledge.md) | `qa.knowledge/v1` | Optional guide payload. Build the example plugin and runtime from the same revision |
 | Product plugins | `qa.product/v1` and the [documented Python surface](plugin-api.md) | Pin the exact tested AgentQit version |
 | Local session/journal state | Internal | Finish and close tasks before upgrading; active sessions are not portable across versions |
 
 Profile filenames are user choices. `qa.yaml` and the generated `profile.yaml` use
 the same schema. Credentials remain in their explicitly selected external source.
+
+## Observatory demo after 0.3.1
+
+The [demo CLI](autonomous.md#which-goals-can-run) keeps the same arguments
+and command envelope. Unbound briefs now stop with `UNSUPPORTED_GOAL`
+(exit 7). Use a host-defined plan for other tasks. Demo mode is part of
+the plan reference, status and report. Existing unmarked plans retain their
+original references. The demo CLI refuses to open unmarked runs as demos.
+Finish pending work and export reports with the original version before
+upgrading. Use a new `--state` file for new runs. No automatic rewrite occurs.
 
 ## Feature design
 

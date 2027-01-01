@@ -4,6 +4,9 @@ The distribution is `agentqit`; the CLI command is `qa`, and runtime imports use
 `qa_runtime`. Product packages register in `qa_runtime.products` and return a
 `ProductPlugin` with API version `qa.product/v1`.
 
+A plugin can publish a validated [product map](product-knowledge.md) as a
+`ProductGuide`. Existing plugins require no changes.
+
 The supported extension surface is:
 
 - `qa_runtime.ports.product`: plugin, guide, setup, components, prerequisites, and

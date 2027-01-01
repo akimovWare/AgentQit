@@ -1,0 +1,151 @@
+{
+  "$defs": {
+    "Entity": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "states": {
+          "$ref": "#/$defs/References"
+        }
+      },
+      "required": [
+        "id",
+        "states"
+      ],
+      "title": "Entity",
+      "type": "object"
+    },
+    "Feature": {
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "$ref": "#/$defs/Id"
+        },
+        "entity": {
+          "$ref": "#/$defs/Id"
+        },
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "operations": {
+          "$ref": "#/$defs/References"
+        },
+        "requirements": {
+          "$ref": "#/$defs/References"
+        },
+        "source": {
+          "$ref": "#/$defs/Id"
+        },
+        "states": {
+          "$ref": "#/$defs/References"
+        }
+      },
+      "required": [
+        "id",
+        "entity",
+        "states",
+        "source",
+        "requirements",
+        "contract",
+        "operations"
+      ],
+      "title": "Feature",
+      "type": "object"
+    },
+    "Id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$",
+      "type": "string"
+    },
+    "References": {
+      "items": {
+        "$ref": "#/$defs/Id"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "properties": {
+        "checksumSha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Checksumsha256",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "kind": {
+          "$ref": "#/$defs/SourceKind"
+        },
+        "version": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "version",
+        "checksumSha256"
+      ],
+      "title": "Source",
+      "type": "object"
+    },
+    "SourceKind": {
+      "enum": [
+        "requirements",
+        "contract"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "qa.knowledge/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "entities": {
+      "items": {
+        "$ref": "#/$defs/Entity"
+      },
+      "minItems": 1,
+      "title": "Entities",
+      "type": "array"
+    },
+    "features": {
+      "items": {
+        "$ref": "#/$defs/Feature"
+      },
+      "minItems": 1,
+      "title": "Features",
+      "type": "array"
+    },
+    "product": {
+      "$ref": "#/$defs/Id"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/Source"
+      },
+      "minItems": 1,
+      "title": "Sources",
+      "type": "array"
+    },
+    "version": {
+      "$ref": "#/$defs/Id"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "product",
+    "version",
+    "entities",
+    "sources",
+    "features"
+  ],
+  "title": "ProductKnowledge",
+  "type": "object"
+}

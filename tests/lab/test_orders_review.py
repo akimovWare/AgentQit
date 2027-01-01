@@ -155,3 +155,16 @@ async def test_missing_or_unrelated_record_cannot_be_replaced_by_a_successful_re
     monkeypatch.setattr(Session, "evidence", corrupt)
     with pytest.raises(RuntimeError, match=r"two attempts|Unmatched evidence"):
         await review.cancel_and_read()
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [replace(review.UI, entity="another-order"), replace(review.UI, build="earlier-build"), review.API],
+    ids=["wrong-id", "stale-build", "missing-ui"],
+)
+def test_first_matching_value_requires_current_ui_for_the_same_order(scope):
+    pending = Check(review.UI, "CANCELLED")
+    observation = Fact(scope, 1, "read", "CANCELLED")
+    checked = pending.observe(observation)
+    assert checked.verdict == "INCONCLUSIVE" and not checked.history
+    assert checked.observe(replace(observation, scope=review.UI)).verdict == "PASS"

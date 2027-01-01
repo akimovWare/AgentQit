@@ -17,6 +17,7 @@ from qa_mcp.server import create_server
 from qa_runtime.application import WorkspaceApplication
 from qa_runtime.contracts import CommandResult
 from qa_runtime.errors import RuntimeFailure
+from qa_runtime.knowledge import ProductKnowledge
 from qa_runtime.models import Profile, RegistryDocument
 from qa_runtime.workspace import Workspace, WorkspaceManifest
 
@@ -28,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
     [
         ("workspace-v1", WorkspaceManifest),
         ("profile-v1", Profile),
+        ("knowledge-v1", ProductKnowledge),
         ("registry-v1", RegistryDocument),
         ("result-v1", CommandResult),
     ],

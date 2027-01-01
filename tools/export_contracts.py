@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from qa_runtime.contracts import CommandResult
+from qa_runtime.knowledge import ProductKnowledge
 from qa_runtime.models import Profile, RegistryDocument
 from qa_runtime.workspace import WorkspaceManifest
 
@@ -14,6 +15,7 @@ from qa_runtime.workspace import WorkspaceManifest
 def schemas() -> dict:
     return {
         "workspace-v1": WorkspaceManifest.model_json_schema(by_alias=True),
+        "knowledge-v1": ProductKnowledge.model_json_schema(by_alias=True),
         "profile-v1": Profile.model_json_schema(by_alias=True),
         "registry-v1": RegistryDocument.model_json_schema(by_alias=True),
         "result-v1": CommandResult.model_json_schema(by_alias=True),

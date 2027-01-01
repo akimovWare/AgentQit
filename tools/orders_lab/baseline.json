@@ -1,0 +1,41 @@
+{
+  "schema": "orders.baseline/v1",
+  "source_revision": "f2a1d3113133caaf27c4a16b7c50e31929816c8f",
+  "environment": {
+    "agentqit": "0.3.1",
+    "python": "3.12.14",
+    "playwright": "1.64.1",
+    "chromium": "156.0.8078.4"
+  },
+  "control": {
+    "tasks": ["ui", "replay", "target"],
+    "harness": "orders/v1",
+    "prompt": "claims/v1",
+    "candidate": "scripted/v1",
+    "seed": 17,
+    "deadline_seconds": 90
+  },
+  "expected": {
+    "trials": 6,
+    "defective": 3,
+    "verified_findings": 3,
+    "verified_passes": 3,
+    "precision": 1.0,
+    "recall": 1.0,
+    "false_alarms": 0,
+    "unsupported": 0,
+    "inconclusive": 0,
+    "infrastructure_errors": 0,
+    "rejected_calls": 6,
+    "tokens": 0,
+    "retries": 0,
+    "cost": 0,
+    "cost_per_finding": 0.0
+  },
+  "observed": {
+    "first_verified_seconds": 3.2767055619997336,
+    "model_calls": 54,
+    "tool_calls": 66,
+    "reconciled_operations": 30
+  }
+}

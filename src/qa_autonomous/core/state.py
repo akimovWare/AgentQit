@@ -230,6 +230,7 @@ class Run(UniqueJSON, BaseModel):
         status = "CANCELLED" if cancel else "BLOCKED" if missing or self.unknown_actions or reason else "COMPLETED"
         self.snapshot = {
             "schema": "qa.report/v1",
+            "mode": self.plan.mode,
             "run_id": self.run_id,
             "previous_run": self.previous_run,
             "project": self.plan.project,
@@ -273,6 +274,8 @@ class Run(UniqueJSON, BaseModel):
 
     def public(self) -> dict:
         return {
+            "mode": self.plan.mode,
+            "project": self.plan.project,
             "run_id": self.run_id,
             "status": self.status,
             "version": self.version,
