@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 
+from qa_autonomous.feature.audit import Report
 from qa_autonomous.sdk.messages import canonical, digest, rejected
 
 FORMATS = ("application/json", "text/markdown")
@@ -15,7 +16,52 @@ def _safe(value: object) -> str:
     return re.sub(r"([\\`*_{}\[\]()<>#+!|])", r"\\\1", " ".join(str(value).splitlines()))
 
 
+def _cycle_markdown(snapshot: dict) -> str:
+    report = Report.model_validate_json(canonical(snapshot["audit"]))
+    if report.verdict != snapshot["verdict"] or report.run != snapshot["run_id"]:
+        raise rejected("INCONSISTENT_REPORT")
+    lines = [
+        f"# QA cycle {_safe(report.run)}",
+        "",
+        f"**{snapshot['status']} / {report.verdict}**",
+        "",
+        f"{_safe(snapshot['project'])} / {_safe(snapshot['goal'])} · {_safe(snapshot['reason'])}",
+        "",
+        f"Request {_safe(snapshot['request_id'])} · {snapshot['created_at']} to {snapshot['finished_at']}",
+        "",
+        "## Approved observations",
+        "",
+    ]
+    for check in snapshot["profile"]["checks"]:
+        binding = check["binding"]
+        lines.append(f"    {binding['capability']} / {binding['operation']} expected={check['expected']}")
+    lines += [
+        "",
+        "## Coverage",
+        "",
+        *("    " + line for line in report.text().splitlines()),
+        "",
+        "## Actions and cost",
+        "",
+        "    " + json.dumps(snapshot["usage"], sort_keys=True),
+    ]
+    operations = {r.target.check: r.target.operation for r in report.checks}
+    for action in snapshot["actions"]:
+        lines.append(
+            f"    {action['position']} {action['action']} {action['step']['stage']} "
+            f"{action['check'] or '-'} {operations.get(action['check'], '-')} {action['outcome']}"
+        )
+    lines += ["", "## Journal", ""]
+    for entry in snapshot["journal"]:
+        lines.append(
+            f"    {entry['ref']} {entry['operation']} {entry['attempt']} {entry['action']} {entry['observed_at']}"
+        )
+    return "\n".join([*lines, "", f"Snapshot {digest(snapshot)}", ""])
+
+
 def markdown(snapshot: dict) -> str:
+    if snapshot.get("schema") == "qa.cycle-report/v1":
+        return _cycle_markdown(snapshot)
     heading = "QA demo report" if snapshot.get("mode") == "demo" else "QA report"
     lines = [
         f"# {heading} {_safe(snapshot['run_id'])}",

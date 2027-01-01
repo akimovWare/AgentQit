@@ -118,12 +118,7 @@ class SQLiteStore:
             if updated.status in TERMINAL:
                 if previous.status != "FINALIZING" or not updated.snapshot or previous.snapshot != updated.snapshot:
                     raise rejected("INVALID_FINALIZATION")
-                objects = bundle(updated.snapshot)
-                index = manifest(updated.snapshot, objects)
-                db.execute(
-                    "INSERT INTO reports VALUES (?,?,?,?)",
-                    (run.run_id, canonical(index), objects["application/json"], objects["text/markdown"]),
-                )
+                publish(db, run.run_id, updated.snapshot)
             db.execute(
                 "UPDATE runs SET version=?,state=?,checksum=? WHERE id=? AND version=?",
                 (updated.version, canonical(updated), digest(updated), run.run_id, run.version),
@@ -138,13 +133,7 @@ class SQLiteStore:
             run = self._read(db, run_id, owner)
             if run.status not in TERMINAL:
                 raise rejected("REPORT_PENDING")
-            row = db.execute("SELECT manifest,document,markdown FROM reports WHERE run_id=?", (run_id,)).fetchone()
-            if not row:
-                raise rejected("REPORT_UNAVAILABLE")
-            index = manifest(run.snapshot, {"application/json": row[1], "text/markdown": row[2]})
-            if canonical(index) != row[0]:
-                raise rejected("REPORT_UNVERIFIED")
-            return {"manifest": index, "report": json.loads(row[1]), "markdown": row[2].decode()}
+            return read_bundle(db, run_id, run.snapshot)
 
     async def create(self, run: Run) -> Run:
         return await asyncio.to_thread(self._create, run)
@@ -160,3 +149,22 @@ class SQLiteStore:
 
     async def aclose(self) -> None:
         """All handles close at the end of their transaction."""
+
+
+def publish(db: sqlite3.Connection, run_id: str, snapshot: dict) -> None:
+    objects = bundle(snapshot)
+    index = manifest(snapshot, objects)
+    db.execute(
+        "INSERT INTO reports VALUES (?,?,?,?)",
+        (run_id, canonical(index), objects["application/json"], objects["text/markdown"]),
+    )
+
+
+def read_bundle(db: sqlite3.Connection, run_id: str, snapshot: dict) -> dict:
+    row = db.execute("SELECT manifest,document,markdown FROM reports WHERE run_id=?", (run_id,)).fetchone()
+    if not row:
+        raise rejected("REPORT_UNAVAILABLE")
+    index = manifest(snapshot, {"application/json": row[1], "text/markdown": row[2]})
+    if canonical(index) != row[0]:
+        raise rejected("REPORT_UNVERIFIED")
+    return {"manifest": index, "report": json.loads(row[1]), "markdown": row[2].decode()}

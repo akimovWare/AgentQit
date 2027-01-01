@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Resume [prepared feature checks](docs/prepared-cycle.md) with a local
+  SQLite journal, bounded reads, independent review and an immutable
+  JSON and Markdown report. Try three offline Orders cases from a checkout.
+
 - Give [support and QA](docs/scoped-orders.md) separate access to a single
   order through Python and MCP. Validate response identity and select
   allowed fields before publishing results or completing journal entries.
