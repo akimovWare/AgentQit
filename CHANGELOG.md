@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Give [support and QA](docs/scoped-orders.md) separate access to a single
+  order through Python and MCP. Validate response identity and select
+  allowed fields before publishing results or completing journal entries.
+  Review cancellation against API, UI and inventory evidence in QA.
+
 - Label [observatory demos](docs/autonomous.md#which-goals-can-run) in plans,
   status and reports. Unsupported goals stop before provider or state access.
   See the [upgrade notes](docs/compatibility.md#observatory-demo-after-031).

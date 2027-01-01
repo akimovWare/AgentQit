@@ -111,9 +111,22 @@ Configure [allowed origins and limits](browser-runtime.md), install the
 `async with client.session(browser=True) as session`. The context starts blank.
 Use `session.observe("browser.observe")` for a snapshot. Navigation, clicks,
 fills and selections require the write gates above. Browser and backend calls
-share the same journal. Keep traces and screenshots private. The v1 API
-provides catalog operations and evidence metadata. It does not expose
-Playwright objects or raw artifact files.
+share the same journal. Keep traces and screenshots private. The default
+API provides catalog operations and evidence metadata.
+
+## Host-issued access
+
+An optional `access=` argument to `AgentQit` accepts a trusted
+`qa_runtime.access.WorkspaceAccess` for one product workspace. It restricts
+catalog visibility, exact inputs, session evidence and response fields.
+Use a new owner for each grant. See [the Orders example](scoped-orders.md).
+For in-process tests a host may inject a browser port with `browser_factory=`.
+
+With an explicit artifact grant, `await session.read_artifact(artifact_id)`
+returns an `ArtifactInfo` and verified bytes from that session, even after
+task close while the workspace is open. A missing grant raises
+`RuntimeFailure` with `ACCESS_DENIED`. Callers cannot supply filesystem
+paths. Treat the bytes as private even if JSON results are redacted.
 
 ## Supported imports and compatibility
 

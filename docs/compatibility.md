@@ -38,6 +38,15 @@ original references. The demo CLI refuses to open unmarked runs as demos.
 Finish pending work and export reports with the original version before
 upgrading. Use a new `--state` file for new runs. No automatic rewrite occurs.
 
+## Scoped workspace owners
+
+[Host-issued access](scoped-orders.md) is opt-in. Existing workspaces,
+unscoped calls, result envelopes and journal formats are unchanged.
+A scoped host uses product-defined result fields and opaque attempt IDs on
+both Python and MCP. Pin the example plugin, QA rule and runtime together.
+To withdraw a grant, close the owner and its sessions. Keep the old
+workspace private. Never fall back to an unscoped host for a restricted client.
+
 ## Feature design
 
 [`qa auto design`](feature-design.md) reads local `qa.feature/v1` files and

@@ -14,7 +14,10 @@ from pydantic import Field
 from qa_mcp.browser_tools import register_browser_tools
 from qa_mcp.rendering import OperationId, SessionId, read_result, tool_result
 from qa_mcp.session_tools import register_session_tools
+from qa_runtime.access import WorkspaceAccess
 from qa_runtime.application import WorkspaceApplication
+from qa_runtime.contracts import ExitCode
+from qa_runtime.errors import RuntimeFailure
 from qa_runtime.version import VERSION
 from qa_runtime.workspace import Workspace
 
@@ -27,8 +30,16 @@ def create_server(
     workspace: Path | Workspace,
     *,
     mutations_allowed: bool = False,
+    access: WorkspaceAccess | None = None,
     application_factory: Callable[[Workspace, bool], WorkspaceApplication] | None = None,
 ) -> MCPServer:
+    if access is not None and application_factory is not None:
+        raise RuntimeFailure(
+            ExitCode.INVALID_INPUT,
+            "AMBIGUOUS_ACCESS",
+            "Bind access inside a custom application factory or use the built-in factory.",
+            source="access",
+        )
     loaded = Workspace.load(workspace) if isinstance(workspace, Path) else workspace
 
     @asynccontextmanager
@@ -36,7 +47,7 @@ def create_server(
         application = (
             application_factory(loaded, mutations_allowed)
             if application_factory is not None
-            else WorkspaceApplication(loaded, mutations_allowed=mutations_allowed)
+            else WorkspaceApplication(loaded, mutations_allowed=mutations_allowed, access=access)
         )
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(application.sessions.sweep)
@@ -146,6 +157,6 @@ def create_server(
         return tool_result(await ctx.request_context.lifespan_context.capture(operation_id, session_id=session_id))
 
     register_session_tools(server)
-    if loaded.manifest.browser is not None:
+    if loaded.manifest.browser is not None and (access is None or access.artifacts):
         register_browser_tools(server)
     return server

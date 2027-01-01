@@ -11,12 +11,15 @@ from typing import Any, Final, Literal, Self
 import anyio
 from pydantic import BaseModel
 
+from qa_runtime.access import WorkspaceAccess, denied
 from qa_runtime.application import WorkspaceApplication
+from qa_runtime.artifacts import ArtifactInfo
 from qa_runtime.contracts import CommandResult, ErrorItem, ExitCode, ResultStatus
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.lifecycle import drain
 from qa_runtime.models import OperationDefinition, ParameterDefinition
 from qa_runtime.ports.http import HttpPort
+from qa_runtime.sessions import BrowserFactory
 from qa_runtime.workspace import Workspace
 
 API_VERSION: Final = "qa.python/v1"
@@ -61,11 +64,15 @@ class AgentQit:
         mutations_allowed: bool = False,
         env: Mapping[str, str] | None = None,
         http_factory: Callable[[], HttpPort] | None = None,
+        browser_factory: BrowserFactory | None = None,
+        access: WorkspaceAccess | None = None,
     ) -> None:
         self._path = Path(workspace)
         self._mutations_allowed = mutations_allowed is True
         self._env = env
         self._http_factory = http_factory
+        self._browser_factory = browser_factory
+        self._access = access
         self._entered = self._closed = False
         self._app: WorkspaceApplication | None = None
 
@@ -84,7 +91,12 @@ class AgentQit:
         if self._closed:
             raise RuntimeError("Workspace closed during setup")
         self._app = WorkspaceApplication(
-            workspace, env=self._env, http_factory=self._http_factory, mutations_allowed=self._mutations_allowed
+            workspace,
+            env=self._env,
+            http_factory=self._http_factory,
+            mutations_allowed=self._mutations_allowed,
+            browser_factory=self._browser_factory,
+            access=self._access,
         )
         self._sweeper = asyncio.create_task(self._app.sessions.sweep())
         return self
@@ -137,7 +149,10 @@ class AgentQit:
 
     async def describe(self, operation_id: str) -> OperationDefinition:
         """Read a detached typed definition with sensitive defaults masked."""
-        return self._application().workspace.registry.typed_description(operation_id)
+        app = self._application()
+        if app.access is not None:
+            app.access.require(operation_id)
+        return app.workspace.registry.typed_description(operation_id)
 
     async def plan(self, operation_id: str, inputs: dict[str, Any] | None = None) -> CommandResult:
         """Compile and validate locally without credentials or transport I/O."""
@@ -216,6 +231,13 @@ class Session:
     async def checkpoint(self, operation_id: str) -> CommandResult:
         """Capture the handler's checkpoint without invoking the operation."""
         return await self._application().capture(operation_id, session_id=self.id)
+
+    async def read_artifact(self, artifact_id: str) -> tuple[ArtifactInfo, bytes]:
+        """Read an owned artifact by ID while the workspace remains open."""
+        app = self._owner._application()
+        if app.access is None:
+            raise denied()
+        return await app.sessions.read_artifact(self.id, artifact_id)
 
     async def evidence(self, *, limit: int = 20, offset: int = 0, detail: bool = False) -> CommandResult:
         """Read a bounded page, including after task close while the workspace is still open."""

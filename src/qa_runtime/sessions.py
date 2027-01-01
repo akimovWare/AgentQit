@@ -9,6 +9,7 @@ from typing import Any
 
 import anyio
 
+from qa_runtime.access import WorkspaceAccess, denied
 from qa_runtime.artifacts import ArtifactStore
 from qa_runtime.browser_models import BrowserCommand, BrowserSettings, SessionSettings
 from qa_runtime.contracts import ExitCode
@@ -51,8 +52,10 @@ class SessionManager:
         workspace,
         *,
         browser_factory: BrowserFactory | None = None,
+        access: WorkspaceAccess | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._access = access
         self.workspace = workspace
         self.settings: SessionSettings = workspace.manifest.sessions
         self._factory, self._clock = browser_factory, clock
@@ -72,6 +75,10 @@ class SessionManager:
         return directory
 
     async def open(self, *, browser: bool = False, opaque_evidence: bool = False) -> dict[str, Any]:
+        if self._access is not None:
+            if browser and not self._access.artifacts:
+                raise denied()
+            opaque_evidence = True
         await self.reap_expired()
         if self._closing:
             raise RuntimeFailure(ExitCode.BLOCKED, "SESSION_MANAGER_CLOSED", "Session manager is closing")
@@ -219,7 +226,7 @@ class SessionManager:
             "status": session.status,
             "browser": session.browser is not None,
             **({} if session.opaque_evidence else {"journal": str(session.directory / "journal")}),
-            "artifacts": session.artifacts.list(),
+            "artifacts": session.artifacts.list() if self._access is None or self._access.artifacts else [],
             "warnings": list(session.warnings),
         }
 
@@ -325,9 +332,13 @@ class SessionManager:
                 await self.reap_expired()
 
     async def read_artifact(self, session_id: str, artifact_id: str):
+        if self._access is not None and not self._access.artifacts:
+            raise denied()
         return await self._lookup(session_id).artifacts.read(artifact_id)
 
     def evidence(self, session_id: str, *, limit: int = 20, offset: int = 0, detail: bool = False) -> dict[str, Any]:
+        if self._access is not None and not self._access.evidence:
+            raise denied()
         session = self._lookup(session_id)
         return {"session_id": session_id, **session.journal.page(limit=limit, offset=offset, detail=detail)}
 
