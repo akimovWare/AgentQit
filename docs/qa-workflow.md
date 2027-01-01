@@ -5,6 +5,8 @@ The experimental Python module `qa_autonomous.feature.workflow` uses the
 challenges and verdicts. The host still controls the clock, source pins,
 journal, permissions and execution. There is no background loop.
 
+For a complete SQLite-backed host, see the [prepared cycle](prepared-cycle.md).
+
 Run the [offline example](../examples/autonomous/review_cycle.py) from a checkout.
 
 ```sh

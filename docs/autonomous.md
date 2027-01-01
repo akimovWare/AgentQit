@@ -11,6 +11,9 @@ For requirements, changes and explicit test factors, use [feature design](featur
 For a live integration, supply a trusted host, a decision provider and authorized
 tools. The CLI demo always uses the synthetic observatory.
 
+For a resumable feature check with a local reviewer, run the
+[prepared Orders example](prepared-cycle.md) from the source checkout.
+
 ## Try it offline
 
 Run these commands in a private directory. Use the ID inside `result.run_id`
