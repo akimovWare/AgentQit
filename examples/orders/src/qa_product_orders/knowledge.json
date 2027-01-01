@@ -1,0 +1,51 @@
+{
+  "apiVersion": "qa.knowledge/v1",
+  "product": "orders",
+  "version": "1.0.0",
+  "entities": [
+    {"id": "order", "states": ["CREATED", "CANCELLED"]}
+  ],
+  "sources": [
+    {
+      "id": "orders-requirements",
+      "kind": "requirements",
+      "version": "1.0.0",
+      "checksumSha256": "a04b8dcd796a77edf3c5cf659ace539c64efbd8f9bda408e5d5ed38e937c84e9"
+    },
+    {
+      "id": "orders-demo-openapi",
+      "kind": "contract",
+      "version": "1.0.0",
+      "checksumSha256": "5557d3cbc56d2b23dc93a91e28bf5aa376e7ef020f59cfc3cbcd816de957ffeb"
+    }
+  ],
+  "features": [
+    {
+      "id": "order.read",
+      "entity": "order",
+      "states": ["CREATED", "CANCELLED"],
+      "source": "orders-requirements",
+      "requirements": ["req-1", "req-2", "req-4"],
+      "contract": "orders-demo-openapi",
+      "operations": ["orders.list", "orders.get"]
+    },
+    {
+      "id": "order.create",
+      "entity": "order",
+      "states": ["CREATED"],
+      "source": "orders-requirements",
+      "requirements": ["req-1", "req-3", "req-4"],
+      "contract": "orders-demo-openapi",
+      "operations": ["orders.create"]
+    },
+    {
+      "id": "order.cancel",
+      "entity": "order",
+      "states": ["CREATED", "CANCELLED"],
+      "source": "orders-requirements",
+      "requirements": ["req-2", "req-3", "req-4"],
+      "contract": "orders-demo-openapi",
+      "operations": ["orders.cancel"]
+    }
+  ]
+}

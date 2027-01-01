@@ -23,9 +23,31 @@ flowchart TD
 | `qa_cli` | Argument parsing, configuration selection, rendering, authoring commands |
 | `qa_mcp` | Stdio tools, protocol rendering, and application lifecycle |
 | Workspace | Profile references, local catalogs, auth composition, browser/session policy |
-| Product plugin | Reusable catalog, optional composition, setup, guides |
+| Product plugin | Reusable catalog, optional composition, setup, guides and versioned product knowledge |
+| `qa_autonomous` | QA planning, evidence requirements, reassessment, verdicts and reports |
 | Session owner | Browser contexts, expiry, quotas, artifacts, task journal |
 | Caller | Requirements, authorized scope, check selection, business conclusions |
+
+## Reuse and dependency boundaries
+
+A diagnostic client can import [`qa_runtime.api.AgentQit`](python-api.md)
+(`qa.python/v1`) and use catalog discovery, planning and sessions independently
+of the QA agent. CLI, MCP and Python operations share the `CommandResult`
+envelope at schema version `1.0`. Operation success describes execution.
+Only the caller decides whether the observations satisfy a requirement.
+
+Product authors publish a [`ProductPlugin`](plugin-api.md) through
+`qa_runtime.products` (`qa.product/v1`). The plugin can bind a
+[product map](product-knowledge.md) to trusted local artifacts. The runtime
+validates references without interpreting business rules. A QA host owns
+the mapping from goals to checks, required observations and verdicts.
+Its [provider contracts](autonomous.md) and `qa.report/v1` snapshots
+require an exact runtime pin. See [migration rules](compatibility.md).
+
+The [CI import checks](../tests/unit/test_dependency_boundaries.py) exclude
+inward dependencies from the runtime to QA, CLI, MCP and concrete products.
+MCP also stays independent of CLI and QA. An isolated Python process blocks
+all three interface and agent imports while planning against a frozen workspace.
 
 ## CLI command registration
 

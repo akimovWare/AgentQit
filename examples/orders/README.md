@@ -98,6 +98,14 @@ Restart the demo with `--defect-ui` to display stale CREATED status after a
 successful backend cancellation. The expected status is CANCELLED in both UI
 and API. Compare their observations to identify the discrepancy.
 
+## Product knowledge
+
+The [map](src/qa_product_orders/knowledge.json) connects order creation,
+reads and cancellation to the catalog, requirements and pinned OpenAPI file.
+The plugin validates these links when loading the `orders-knowledge` guide.
+Build both wheels from this revision to use the [map reader](../../docs/product-knowledge.md).
+The standalone YAML workspace continues to load its catalog directly.
+
 ## Independent plugin package
 
 `agentqit-orders` is also a separate distribution exposing the standard

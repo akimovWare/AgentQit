@@ -36,6 +36,7 @@ class Check(UniqueJSON, Message):
 
 
 class Plan(UniqueJSON, Message):
+    mode: Literal["task", "demo"] = Field(default="task", exclude_if=lambda mode: mode == "task")
     goal: Annotated[str, Field(min_length=1, max_length=512)]
     project: Id
     source: Id

@@ -86,6 +86,38 @@ batch cost by verified findings. Undefined ratios, missing first findings
 and totals with missing telemetry use JSON null. Scripted calls consume
 zero tokens and cost zero.
 
+### Scripted baseline and negative controls
+
+```sh
+uv run python -m tools.orders_lab.trials --check-baseline
+uv run pytest tests/lab tests/autonomous/test_design.py
+```
+
+The [recorded run](../tools/orders_lab/baseline.json) pins the task order
+before shuffling, seed 17, 90 seconds per trial, scripted candidate, harness
+and prompt versions. The browser suite compares these settings and the
+`expected` counters. All three clean builds must produce verified PASS and
+all three defective builds verified FAIL. Missing cost or token measurements
+fail comparison. The six rejected calls are deliberate invalid searches.
+Environment versions, source revision, first finding time and polling-dependent
+counts describe the reference run. They can vary across CI hosts. To refresh,
+review a fresh scripted run and commit its provenance and counters together.
+The check rejects a model endpoint. These figures measure the scripted control.
+
+The following offline controls run separately from the six trials.
+
+| Input | Expected observation |
+| --- | --- |
+| Another order's UUID on the API read | The claim is unsupported |
+| Final UI observation absent or truncated | A complete API read alone cannot verify the claim |
+| Matching UI status from an older build | The current check stays INCONCLUSIVE |
+| Requirement moves from 3 to 10 credits, factors still cover 2–4 | The independent coverage check finds 9, 10 and 11 missing for a pass holder |
+
+The [credit control](../tests/autonomous/test_design.py) uses the feature
+design example. The table designer relies on reviewed factors and can report
+complete table coverage even when the requirement changed. It does not infer
+new numeric boundaries from prose. Updating the factors closes all three gaps.
+
 ### Optional model bridge
 
 Supply both `--endpoint http://127.0.0.1:8080/decide` and

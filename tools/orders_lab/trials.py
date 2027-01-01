@@ -8,6 +8,7 @@ import json
 import random
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from uuid import uuid4
 
 from .cases import TASKS, channel, replay, target
@@ -117,18 +118,44 @@ async def experiment(model, seed, deadline, tasks=tuple(TASKS)):
     return aggregate(outcomes, started)
 
 
+def check_baseline(summary: dict, seed: int, deadline: int) -> None:
+    """Compare only the scripted control. Polling and elapsed time vary by host."""
+    baseline = json.loads(Path(__file__).with_name("baseline.json").read_text())
+    control = {
+        "tasks": list(TASKS),
+        "harness": Trace.harness,
+        "prompt": Trace.prompt,
+        "candidate": Scripted.revision,
+        "seed": seed,
+        "deadline_seconds": deadline,
+    }
+    if baseline["schema"] != "orders.baseline/v1" or baseline["control"] != control:
+        raise ValueError("Orders control configuration differs from the baseline")
+    changed = [key for key, value in baseline["expected"].items() if summary.get(key) != value]
+    if changed:
+        raise ValueError("Orders baseline mismatch in " + ", ".join(changed))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--deadline", type=int, default=90)
     parser.add_argument("--endpoint")
     parser.add_argument("--revision")
+    parser.add_argument("--check-baseline", action="store_true", help="Check the pinned scripted control.")
     args = parser.parse_args()
+    if args.check_baseline and args.endpoint:
+        parser.error("The baseline requires the scripted control")
     if bool(args.endpoint) != bool(args.revision) or args.deadline <= 0:
         parser.error("Use a positive deadline and specify endpoint and revision together")
     model = Endpoint(args.endpoint, args.revision) if args.endpoint else Scripted()
     summary = asyncio.run(experiment(model, args.seed, args.deadline))
     print(json.dumps({"schema": "orders.trials/v1", "seed": args.seed, "deadline_seconds": args.deadline, **summary}))
+    if args.check_baseline:
+        try:
+            check_baseline(summary, args.seed, args.deadline)
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
     if isinstance(model, Scripted) and (summary["verified_findings"] != 3 or summary["verified_passes"] != 3):
         raise SystemExit(1)
 

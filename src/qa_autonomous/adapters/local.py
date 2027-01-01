@@ -17,6 +17,7 @@ from qa_autonomous.sdk.messages import (
     Message,
     Reply,
     Step,
+    UniqueJSON,
     Usage,
     digest,
     rejected,
@@ -73,17 +74,24 @@ def load_profile(name: str, directory: Path | None = None) -> LocalProfile:
         raise rejected("INVALID_PROFILE") from None
 
 
-class Brief(Message):
+class Brief(UniqueJSON, Message):
     goal: Annotated[str, Field(min_length=1, max_length=512)]
     revision: Id
     site: Id
 
 
+CEDAR = Brief(goal="Check which observation slots at Cedar Ridge may be reserved.", revision="almanac-4", site="cedar")
+MEADOW = Brief(goal="Check open and maintenance slots at North Meadow.", revision="winter-1", site="meadow")
+
+
+def require_demo(brief: Brief) -> None:
+    if brief not in (CEDAR, MEADOW):
+        raise rejected("UNSUPPORTED_GOAL", "No checks are bound to this brief. Use demo or the observatory example.")
+
+
 def read_brief(task: str) -> Brief:
     if task == "demo":
-        return Brief(
-            goal="Check which observation slots at Cedar Ridge may be reserved.", revision="almanac-4", site="cedar"
-        )
+        return CEDAR
     source = Path(task)
     try:
         if source.is_symlink() or source.stat().st_size > 4096:
@@ -94,6 +102,7 @@ def read_brief(task: str) -> Brief:
 
 
 def make_plan(brief: Brief, case: Case) -> Plan:
+    require_demo(brief)
     checks = tuple(
         Check(
             check_id=slot,
@@ -112,6 +121,7 @@ def make_plan(brief: Brief, case: Case) -> Plan:
         ]
     )
     return Plan(
+        mode="demo",
         goal=brief.goal,
         project="observatory",
         source=brief.site,

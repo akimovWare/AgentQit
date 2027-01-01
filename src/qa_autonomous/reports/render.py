@@ -16,8 +16,9 @@ def _safe(value: object) -> str:
 
 
 def markdown(snapshot: dict) -> str:
+    heading = "QA demo report" if snapshot.get("mode") == "demo" else "QA report"
     lines = [
-        f"# QA report {_safe(snapshot['run_id'])}",
+        f"# {heading} {_safe(snapshot['run_id'])}",
         "",
         f"**{snapshot['status']} / {snapshot['verdict']}**",
         "",

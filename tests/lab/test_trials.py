@@ -9,7 +9,7 @@ from mcp.types import CallToolResult, TextContent
 
 from tools.orders_lab.events import JOURNALED, Trace, TracedClient
 from tools.orders_lab.models import Endpoint, Scripted
-from tools.orders_lab.trials import Outcome, aggregate, experiment, run_trial
+from tools.orders_lab.trials import Outcome, aggregate, check_baseline, experiment, run_trial
 
 
 def trace(task="replay"):
@@ -126,7 +126,18 @@ def test_bridge_is_local_and_credential_free(url):
 @pytest.mark.anyio
 async def test_whole_blind_batch():
     summary = await experiment(Scripted(), 17, 90)
+    check_baseline(summary, 17, 90)
     assert summary["trials"] == summary["rejected_calls"] == 6
     assert summary["precision"] == summary["recall"] == 1
     assert summary["verified_passes"] == summary["verified_findings"] == 3
     assert summary["inconclusive"] == summary["false_alarms"] == summary["unsupported"] == 0
+
+    with pytest.raises(ValueError, match="cost"):
+        check_baseline(summary | {"cost": None}, 17, 90)
+
+
+def test_baseline_rejects_missing_results_or_different_experiment():
+    with pytest.raises(ValueError, match="configuration"):
+        check_baseline({}, 18, 90)
+    with pytest.raises(ValueError, match="verified_passes"):
+        check_baseline({}, 17, 90)

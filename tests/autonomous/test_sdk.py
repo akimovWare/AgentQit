@@ -251,7 +251,12 @@ def test_independent_check_default_is_host_only(linked_plan):
 
 
 def test_prerequisites_survive_a_round_trip_and_bind_the_plan():
-    original = make_plan(read_brief("demo"), "pass")
+    demo = make_plan(read_brief("demo"), "pass")
+    # Legacy unmarked plans retain their pins. A demo is a distinct approval.
+    body = demo.model_dump(mode="json")
+    assert body.pop("mode") == "demo"
+    original = Plan.model_validate_json(json.dumps(body))
+    assert original.mode == "task" and original.ref != demo.ref
     assert original.ref == "plan-a6d5d089483c953761136f9efc5848d848914619b37848437bb320b99fe1dbdd"
     body = original.model_dump(mode="json")
     body["checks"][1]["prerequisites"] = [body["checks"][0]["check_id"]]

@@ -398,3 +398,47 @@ async def test_failed_setup_does_not_prevent_an_independent_read(tmp_path):
         assert done.snapshot["verdict"] == "INCONCLUSIVE"
     finally:
         await store.aclose()
+
+
+@pytest.mark.parametrize("task", ["demo", "examples/autonomous/observatory.json"])
+def test_cli_identifies_the_demo_in_plan_status_and_both_report_views(tmp_path, task):
+    started = invoke(tmp_path, "run", task, "--steps", "1")
+    assert started["mode"] == "demo" and started["project"] == "observatory"
+    run_id = started["run_id"]
+    assert invoke(tmp_path, "status", run_id) == started
+    finished = invoke(tmp_path, "resume", run_id)
+    assert finished["mode"] == "demo" and finished["verdict"] == "PASS"
+    result = invoke(tmp_path, "report", run_id)
+    assert result["report"]["mode"] == "demo"
+    assert result["markdown"].startswith("# QA demo report ")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"goal": "Check whether a cancelled order disappears from the list.", "revision": "rev2", "site": "orders"},
+        {"goal": "Check whether a cancelled order disappears from the list."},
+        {"revision": "new-rules"},
+        {"site": "orders"},
+    ],
+)
+def test_unsupported_goal_is_blocked_before_provider_or_state(tmp_path, change):
+    path = tmp_path / "brief.json"
+    path.write_text(json.dumps(read_brief("demo").model_dump() | change))
+    error = invoke(tmp_path, "run", str(path), "--profile", "nonexistent", code=7)
+    assert error["code"] == "UNSUPPORTED_GOAL"
+    assert "cancelled" not in json.dumps(error)
+    assert not (tmp_path / "qa.db").exists()
+
+
+def test_ambiguous_brief_is_invalid(tmp_path):
+    path = tmp_path / "brief.json"
+    path.write_text('{"goal":"unrelated",' + read_brief("demo").model_dump_json()[1:])
+    assert invoke(tmp_path, "run", str(path), code=7)["code"] == "INVALID_BRIEF"
+
+
+@pytest.mark.anyio
+async def test_cli_cannot_resume_an_embedded_task_as_demo(tmp_path):
+    plan = make_plan(read_brief("demo"), "pass").model_copy(update={"mode": "task"})
+    run = await SQLiteStore(tmp_path / "qa.db").create(fixture(plan=plan))
+    assert invoke(tmp_path, "resume", run.run_id, code=7)["code"] == "UNSUPPORTED_GOAL"

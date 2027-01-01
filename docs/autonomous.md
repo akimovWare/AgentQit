@@ -46,11 +46,28 @@ renderings of the same snapshot. Use `--previous-run ID` with a fresh request
 ID for a follow-up. Repeating an identical request ID retrieves the first run.
 A different request under the same ID is rejected.
 
-A file such as [observatory.json](../examples/autonomous/observatory.json)
-can supply a short goal, a site reference and its revision. It uses the same
-two checks. It cannot change the tools, limits, service addresses or fixture
-bindings. Use synthetic data with local profiles. The database is private
-to the operating system account and is not an authenticated team service.
+### Which goals can run
+
+The current source accepts `demo` (also the default) and JSON matching either
+the built-in Cedar Ridge brief or [observatory.json](../examples/autonomous/observatory.json).
+The goal, site and revision must all match. The binding uses the parsed values,
+so copying the file or changing JSON whitespace is safe. Both use the two
+slot checks. Run the file from a checkout with the matching CLI.
+
+```sh
+qa auto run examples/autonomous/observatory.json --output json
+```
+
+The plan and status carry `mode: "demo"`. The JSON report records the same
+mode and the Markdown heading identifies the demo. A different goal or source
+returns `UNSUPPORTED_GOAL` (exit 7) before profile inspection or database
+creation. Duplicate keys and malformed files return `INVALID_BRIEF`.
+Choosing a model profile cannot change the task binding. For a project task,
+embed a host with the appropriate operations and evidence rules.
+
+Use synthetic data with local profiles. The database is private to the
+operating system account. Keep the matching CLI to inspect previous runs
+and start a fresh database after upgrading. See [compatibility](compatibility.md).
 
 ## Install a model extension
 

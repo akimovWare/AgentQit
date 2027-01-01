@@ -12,7 +12,7 @@ from uuid import uuid4
 import typer
 from pydantic import ValidationError
 
-from qa_autonomous.adapters.local import Observatory, load_profile, make_plan, read_brief
+from qa_autonomous.adapters.local import Brief, Observatory, load_profile, make_plan, read_brief, require_demo
 from qa_autonomous.adapters.sqlite import SQLiteStore
 from qa_autonomous.core.engine import Runner, cancel, new_run
 from qa_autonomous.core.state import TERMINAL, Run
@@ -46,6 +46,15 @@ def _execute(name: str, operation: Coroutine[Any, Any, dict], output: str | None
     finish_command(result, output or Settings().output)
 
 
+async def _load_demo(store: SQLiteStore, run_id: str) -> Run:
+    run = await store.load(run_id, "local")
+    plan = run.plan
+    if plan.mode != "demo" or plan.project != "observatory":
+        raise rejected("UNSUPPORTED_GOAL", "This command only handles observatory demos.")
+    require_demo(Brief(goal=plan.goal, site=plan.source, revision=plan.revision))
+    return run
+
+
 async def _drive(store: SQLiteStore, run: Run, directory: Path | None, steps: int | None) -> dict:
     if run.status in TERMINAL:
         return run.public()
@@ -69,7 +78,7 @@ def doctor(profile: str = "demo", profiles_dir: Profiles = None, output: Output 
 
 @auto_app.command()
 def run(
-    task: Annotated[str, typer.Argument(help="demo or a local JSON observatory brief.")] = "demo",
+    task: Annotated[str, typer.Argument(help="demo or the exact observatory.json example.")] = "demo",
     profile: str = "demo",
     case: str = "pass",
     request_id: str | None = None,
@@ -85,9 +94,9 @@ def run(
     async def perform():
         if case not in {"pass", "defect", "missing", "mixed", "wait"}:
             raise RuntimeFailure(ExitCode.INVALID_INPUT, "UNKNOWN_CASE", "Choose pass, defect, missing, mixed or wait.")
+        plan = make_plan(read_brief(task), case)
         selected = load_profile(profile, profiles_dir)
         selected.doctor()
-        plan = make_plan(read_brief(task), case)
         store = SQLiteStore(state)
         request = new_run(
             plan=plan,
@@ -120,7 +129,7 @@ def resume(
 
     async def perform():
         store = SQLiteStore(state)
-        return await _drive(store, await store.load(run_id, "local"), profiles_dir, steps)
+        return await _drive(store, await _load_demo(store, run_id), profiles_dir, steps)
 
     _execute("resume", perform(), output)
 
@@ -130,7 +139,7 @@ def status(run_id: str, state: StateOption = DEFAULT_DB, output: Output = None) 
     """Read the status, remaining work and costs without a model."""
 
     async def perform():
-        return (await SQLiteStore(state).load(run_id, "local")).public()
+        return (await _load_demo(SQLiteStore(state), run_id)).public()
 
     _execute("status", perform(), output)
 
@@ -141,7 +150,7 @@ def cancel_command(run_id: str, state: StateOption = DEFAULT_DB, output: Output 
 
     async def perform():
         store = SQLiteStore(state)
-        return (await cancel(store, await store.load(run_id, "local"), utc_now())).public()
+        return (await cancel(store, await _load_demo(store, run_id), utc_now())).public()
 
     _execute("cancel", perform(), output)
 
@@ -149,7 +158,13 @@ def cancel_command(run_id: str, state: StateOption = DEFAULT_DB, output: Output 
 @auto_app.command()
 def report(run_id: str, state: StateOption = DEFAULT_DB, output: Output = None) -> None:
     """Read the verified JSON and Markdown views and their manifest."""
-    _execute("report", SQLiteStore(state).report(run_id, "local"), output)
+
+    async def perform():
+        store = SQLiteStore(state)
+        await _load_demo(store, run_id)
+        return await store.report(run_id, "local")
+
+    _execute("report", perform(), output)
 
 
 @auto_app.command("design")

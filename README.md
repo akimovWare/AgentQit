@@ -23,7 +23,9 @@ built-in observatory demo in a private directory.
 qa auto run demo --output json
 ```
 
-The demo uses deterministic providers and saves evidence in
+On this branch, `qa auto run` accepts the built-in demo and the documented
+[observatory brief](examples/autonomous/observatory.json). A different goal
+returns `UNSUPPORTED_GOAL`. The demo uses deterministic providers and saves evidence in
 `.agentqit/autonomous.sqlite3`. It needs no model or credentials.
 Use [`qa auto design`](docs/feature-design.md) to inspect a local feature
 without executing it. To test your own application with the SDK, supply
