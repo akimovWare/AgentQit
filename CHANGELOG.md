@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Let a [QA supervisor](docs/supervised-cycle.md) choose direct observations
+  or tables and prioritize pending checks. Record and replay decisions and
+  run the two-domain offline exercise. Codex CLI integration is opt-in.
+
 - Resume [prepared feature checks](docs/prepared-cycle.md) with a local
   SQLite journal, bounded reads, independent review and an immutable
   JSON and Markdown report. Try three offline Orders cases from a checkout.

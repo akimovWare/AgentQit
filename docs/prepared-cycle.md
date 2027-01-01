@@ -7,6 +7,9 @@ order row. The host checks the same UUID throughout. It never sends a
 cancellation. For an authorized session with actual operation receipts,
 see [scoped Orders](scoped-orders.md).
 
+For optional model decisions, direct observations and replay, see the
+[supervised cycle](supervised-cycle.md).
+
 ## Run from a checkout
 
 Use a private local directory. These commands start one run, yield after

@@ -11,12 +11,14 @@ from uuid import uuid4
 
 from qa_autonomous.core.state import after
 from qa_autonomous.feature.agent import FeatureAgent, Prepared
+from qa_autonomous.feature.audit import Audit
 from qa_autonomous.feature.audit_inputs import collect, from_feature
 from qa_autonomous.feature.catalog import Inventory
 from qa_autonomous.feature.cycle_state import Action, Cycle, Profile, Request, Sample, Ticket
 from qa_autonomous.feature.design import TableDesigner
 from qa_autonomous.feature.fixtures import Lease
 from qa_autonomous.feature.runner import Executor
+from qa_autonomous.feature.supervisor import Supervisor
 from qa_autonomous.feature.workflow import Auditor, Workflow
 from qa_autonomous.sdk.messages import Stamp, digest, rejected, utc_now
 
@@ -70,7 +72,7 @@ class _Observer:
         self.state = None
 
     def oracle(self, objective, vector):
-        return self.profile.check(objective.capability).expected
+        return self.profile.check(objective.capability).oracle(vector.key)
 
     async def read(self, lease, objective, vector):
         now = self.clock()
@@ -234,6 +236,7 @@ async def drive(
     steps: int | None = None,
     ready: bool = True,
     cancel: bool = False,
+    supervisor: Supervisor | None = None,
 ) -> Cycle:
     """Start or resume by project/request ID. Operational controls are not task inputs."""
     if (request.project, request.goal) != (profile.project, profile.feature.key):
@@ -241,26 +244,39 @@ async def drive(
     if steps is not None and steps < 1:
         raise rejected("INVALID_STEP_LIMIT")
     observer = _Observer(profile, reader, store.clock)
-    task = await observer.agent.inspect(request.goal)
+    session = supervisor.session() if supervisor else None
+    task = None if session else await observer.agent.inspect(request.goal)
     run_id = f"cycle_{uuid4().hex}"
-    audit = from_feature(
-        task,
-        run=run_id,
-        build=profile.build,
-        pins={s.ref: s.revision for s in profile.feature.sources},
-        subjects={c.name: profile.subject for c in task.design.proposal.cases},
-    )
+    pins = {s.ref: s.revision for s in profile.feature.sources}
+    if task:
+        audit = from_feature(
+            task,
+            run=run_id,
+            build=profile.build,
+            pins=pins,
+            subjects={c.name: profile.subject for c in task.design.proposal.cases},
+        )
+    else:
+        audit = Audit(
+            run=run_id,
+            task=request.goal,
+            revision=profile.feature.revision,
+            build=profile.build,
+            pins=tuple(pins.items()),
+            sources=profile.feature.sources,
+        )
     now = store.clock()
     run = await store.start(
         Cycle(
             run_id=run_id,
             request=request,
             profile=profile,
-            stamp=task.stamp,
+            stamp=task.stamp if task else digest(session),
+            session=session,
             created_at=now,
             at=now,
             deadline=after(now, request.seconds),
-            # Workflow.budget gates optional proposals. This host follows next() directly.
+            # Guided design allocates the proposal budget only after the first verified reply.
             flow=Workflow(audit=audit, budget=1, independent=True),
         )
     )
@@ -268,14 +284,23 @@ async def drive(
         now = store.clock()
         if now < run.at:
             raise rejected("CLOCK_MOVED")
-        if cancel or now >= run.deadline:
-            reason = "USER_CANCELLED" if cancel else "DEADLINE"
+        pending = run.session.pending if run.session else None
+        if cancel or now >= run.deadline or (pending and now >= pending.until):
+            reason = "USER_CANCELLED" if cancel else "DEADLINE" if now >= run.deadline else "MODEL_TIMEOUT"
+            current = run.session.close_pending(reason) if run.session else None
             actions = run.actions
             if run.pending:
                 actions = (*actions[:-1], run.pending.model_copy(update={"outcome": reason}))
             return await store.save(
-                run, at=now, status="CANCELLED" if cancel else "BLOCKED", reason=reason, actions=actions
+                run,
+                at=now,
+                status="CANCELLED" if cancel else "BLOCKED",
+                reason=reason,
+                actions=actions,
+                session=current,
             )
+        if pending:
+            return run
         if run.pending:
             if now < run.pending.until:
                 return run
@@ -289,6 +314,19 @@ async def drive(
             return await store.save(run, at=now, status="WAITING", reason="INPUT_REQUIRED")
         if steps == 0:
             break
+        if supervisor:
+            if not task and run.session.approved:
+                task = await supervisor.restore(run, observer.agent)
+            step = run.flow.next(now)
+            if not task or (
+                step.stage == "execute"
+                and len(step.targets) > 1
+                and run.reads < request.max_reads
+                and not any(r.reason == "STALE_EVIDENCE" for r in run.flow.report(now).checks)
+            ):
+                run, task = await supervisor.turn(store, run, observer.agent, task)
+                if run.terminal:
+                    break
         run = await _step(store, run, observer, task, auditor)
         if run.status == "WAITING":
             break

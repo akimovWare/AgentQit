@@ -34,7 +34,10 @@ def _cycle_markdown(snapshot: dict) -> str:
     ]
     for check in snapshot["profile"]["checks"]:
         binding = check["binding"]
-        lines.append(f"    {binding['capability']} / {binding['operation']} expected={check['expected']}")
+        expected = check["expected"]
+        if isinstance(expected, list):
+            expected = ", ".join(f"{v['vector']}={v['value']}" for v in expected)
+        lines.append(f"    {binding['capability']} / {binding['operation']} expected={expected}")
     lines += [
         "",
         "## Coverage",
@@ -45,6 +48,13 @@ def _cycle_markdown(snapshot: dict) -> str:
         "",
         "    " + json.dumps(snapshot["usage"], sort_keys=True),
     ]
+    if planning := snapshot.get("planning"):
+        pin = planning["pin"]
+        lines.append(f"    {pin['provider']} / {_safe(pin['model'])} / {_safe(pin['version'])}")
+        for call in planning["calls"]:
+            lines.append(f"    {call['call_id']} {call['outcome']}")
+            if decision := call["decision"]:
+                lines.append(f"    {decision['mode']} {decision['choice'] or '-'} / {_safe(decision['reason'])}")
     operations = {r.target.check: r.target.operation for r in report.checks}
     for action in snapshot["actions"]:
         lines.append(
@@ -56,6 +66,8 @@ def _cycle_markdown(snapshot: dict) -> str:
         lines.append(
             f"    {entry['ref']} {entry['operation']} {entry['attempt']} {entry['action']} {entry['observed_at']}"
         )
+        if entry.get("source_attempt"):
+            lines.append(f"    Session {entry['source_session']} / {entry['source_attempt']}")
     return "\n".join([*lines, "", f"Snapshot {digest(snapshot)}", ""])
 
 
