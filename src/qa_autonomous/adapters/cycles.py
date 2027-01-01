@@ -57,7 +57,12 @@ class SQLiteCycles:
                 PRIMARY KEY(project,request_id,position))""")
             current = self._latest(db, run.profile.project, run.request.request_id)
             if current:
-                if current.request != run.request or digest(current.profile) != digest(run.profile):
+                if (
+                    current.request != run.request
+                    or digest(current.profile) != digest(run.profile)
+                    or bool(current.session) != bool(run.session)
+                    or (run.session and current.stamp != run.stamp)
+                ):
                     raise rejected("REQUEST_CONFLICT", "Use a new request ID for changed inputs.")
                 if current.stamp != run.stamp:
                     raise rejected("PREPARED_TASK_CHANGED")
@@ -95,7 +100,7 @@ class SQLiteCycles:
         return await asyncio.to_thread(self._start, run)
 
     async def save(self, previous: Cycle, *, until: Stamp | None = None, **changes) -> Cycle:
-        if changes.keys() - {"at", "status", "reason", "flow", "actions", "samples"}:
+        if changes.keys() - {"at", "status", "reason", "flow", "actions", "samples", "session"}:
             raise rejected("PIN_MISMATCH")
         updated = previous.model_copy(update={**changes, "version": previous.version + 1})
         updated.verify()

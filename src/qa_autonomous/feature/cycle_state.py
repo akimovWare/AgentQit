@@ -6,6 +6,8 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
+from qa_autonomous.feature.advice import Session
+from qa_autonomous.feature.design import vectors
 from qa_autonomous.feature.runner import Observation, Signal
 from qa_autonomous.feature.workflow import Workflow
 from qa_autonomous.sdk.design import Binding, Feature, Fingerprint
@@ -23,13 +25,23 @@ class Request(UniqueJSON, Message):
     seconds: Annotated[int, Field(ge=1, le=86400)] = 900
 
 
+class Variant(Message):
+    vector: Fingerprint
+    value: Signal
+
+
 class Check(Message):
     binding: Binding
-    expected: Signal
+    expected: Signal | tuple[Variant, ...]
+
+    def oracle(self, key: str) -> Signal:
+        if isinstance(self.expected, tuple):
+            return next(v.value for v in self.expected if v.vector == key)
+        return self.expected
 
 
 class Profile(Message):
-    """Host input only. Each mandatory capability observes a single prepared state."""
+    """Host input only. Every approved vector has a host-owned expectation."""
 
     project: Id
     build: Id
@@ -43,12 +55,18 @@ class Profile(Message):
     def complete(self) -> Self:
         capabilities = [c.binding.capability for c in self.checks]
         objectives = self.feature.objectives
-        if (
-            len(set(capabilities)) != len(capabilities)
-            or sorted(capabilities) != sorted(o.capability for o in objectives)
-            or any(o.factors for o in objectives)
+        if len(set(capabilities)) != len(capabilities) or sorted(capabilities) != sorted(
+            o.capability for o in objectives
         ):
             raise ValueError("Bind each approved objective to one prepared observation")
+        for obj in objectives:
+            expected = self.check(obj.capability).expected
+            if not obj.factors and not isinstance(expected, tuple):
+                continue
+            if not isinstance(expected, tuple) or sorted(v.vector for v in expected) != sorted(
+                v.key for v in vectors(obj)
+            ):
+                raise ValueError("Pin one expectation per approved vector")
         return self
 
     def check(self, capability: str) -> Check:
@@ -74,6 +92,9 @@ class Sample(Message):
     observed_at: Stamp
     valid_until: Stamp
     value: Signal
+
+    source_attempt: Id | None = Field(default=None, exclude_if=lambda v: v is None)
+    source_session: Id | None = Field(default=None, exclude_if=lambda v: v is None)
 
     def reading(self) -> Observation:
         t = self.ticket
@@ -114,6 +135,7 @@ class Cycle(UniqueJSON, Message):
     flow: Workflow
     actions: tuple[Action, ...] = ()
     samples: tuple[Sample, ...] = ()
+    session: Session | None = Field(default=None, exclude_if=lambda s: s is None)
 
     @property
     def terminal(self) -> bool:
@@ -121,7 +143,7 @@ class Cycle(UniqueJSON, Message):
 
     @property
     def pending(self) -> Action | None:
-        return self.actions[-1] if self.status == "RUNNING" else None
+        return self.actions[-1] if self.actions and self.actions[-1].outcome == "PENDING" else None
 
     @property
     def reads(self) -> int:
@@ -133,12 +155,23 @@ class Cycle(UniqueJSON, Message):
 
     def verify(self) -> None:
         """Resolve every fact, including retired evidence, against its original scoped receipts."""
+        if self.session:
+            session = self.session
+            if (
+                self.stamp != digest(session.model_copy(update={"calls": (), "approved": None}))
+                or len(session.calls) > session.limits.max_calls
+                or any(c.outcome == "PENDING" for c in session.calls[:-1])
+                or (session.approved and (not session.calls or session.calls[0].outcome != "PLANNED"))
+                or (not session.approved and (self.actions or self.flow.audit.targets))
+                or (session.pending and self.pending)
+            ):
+                raise rejected("CORRUPT_STATE")
         if (
             self.flow.audit.run != self.run_id
             or self.flow.audit.build != self.profile.build
             or self.reads > self.request.max_reads
             or self.reviews > self.request.max_reviews
-            or (self.status == "RUNNING") != bool(self.actions and self.actions[-1].outcome == "PENDING")
+            or (self.status == "RUNNING") != bool(self.pending or (self.session and self.session.pending))
         ):
             raise rejected("CORRUPT_STATE")
         samples = {digest(s): s for s in self.samples}
@@ -166,7 +199,7 @@ class Cycle(UniqueJSON, Message):
                 raise rejected("CORRUPT_EVIDENCE")
             check = bindings[group[0].ticket.binding.capability]
             if (
-                fact.expected != str(check.expected)
+                fact.expected != str(check.oracle(group[0].ticket.vector))
                 or len({s.ticket.action for s in group}) != 1
                 or fact.observed_at != max(s.observed_at for s in group)
                 or fact.valid_until != min(s.valid_until for s in group)
@@ -183,7 +216,12 @@ class Cycle(UniqueJSON, Message):
             "version": self.version,
             "status": self.status,
             "reason": self.reason,
-            "usage": {"reads": self.reads, "reviews": self.reviews, "model_calls": 0, "tokens": 0},
+            "usage": {
+                "reads": self.reads,
+                "reviews": self.reviews,
+                "model_calls": len(self.session.calls) if self.session else 0,
+                "tokens": self.session.tokens if self.session else 0,
+            },
         }
 
     def snapshot(self) -> dict:
@@ -197,6 +235,7 @@ class Cycle(UniqueJSON, Message):
         )
         return {
             **self.summary(),
+            **({"planning": self.session.model_dump(mode="json")} if self.session else {}),
             "schema": "qa.cycle-report/v1",
             "verdict": report.verdict,
             "created_at": self.created_at,
@@ -212,6 +251,11 @@ class Cycle(UniqueJSON, Message):
                     "attempt": s.ticket.attempt,
                     "operation": s.ticket.binding.operation,
                     "observed_at": s.observed_at,
+                    **(
+                        {"source_attempt": s.source_attempt, "source_session": s.source_session}
+                        if s.source_attempt
+                        else {}
+                    ),
                 }
                 for s in self.samples
             ],
