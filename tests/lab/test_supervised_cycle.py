@@ -306,3 +306,19 @@ async def test_first_attempt_priority_is_independent_of_verdict(tmp_path):
         "browser.observe",
         "orders.list",
     ]
+
+
+@pytest.mark.anyio
+async def test_early_stop_can_find_defect_but_miss_required_coverage(tmp_path):
+    def stop_after_design(answer):
+        return answer | {"mode": "stop", "choice": None} if answer["mode"] == "select" else answer
+
+    spy = Spy(stop_after_design)
+    result = await evaluate(SQLiteCycles(tmp_path / "runs.db"), spy, [orders(2, "FAIL")])
+    pending = json.loads(spy.prompts[-1].data)["pending"]
+    assert {c["id"] for c in pending if c["mandatory"]} == {"api", "ui"}
+    assert spy.prompts[0].instructions != spy.prompts[-1].instructions
+    assert result["rows"][-1]["reason"] == "NEEDS_DECISION"
+    assert result["rows"][-1]["correct"] and result["rows"][-1]["unattempted"] == 2
+    assert result["summary"]["candidate"]["partial_runs"] == 1
+    assert result["summary"]["control"]["partial_runs"] == 0

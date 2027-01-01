@@ -126,7 +126,9 @@ replay turns count as decisions and consume zero provider tokens.
    provenance. A citation alone cannot prove the model understood the rule.
    The audit uses the host's original requirement text and oracle.
 4. After a read, the provider sees outstanding check IDs, approved
-   factor levels and prior check outcomes. It selects a remaining check
+   mandatory flags, factor levels and prior check outcomes. A priority
+   changes the order of work. The supervisor asks for remaining mandatory
+   coverage even after a failure or gap. It selects a remaining check
    only when there is a choice. A repeated or unavailable target stops
    with `NO_PROGRESS`. A provider cannot add an operation, drop mandatory
    coverage, approve its own evidence or set a verdict.
@@ -148,8 +150,11 @@ the read fails. A blocked plan counts as a miss for a labeled task.
 The sample labels 12 Orders trials. The three agreement checks allow
 either surface to go first and the credit trials have one objective.
 Compare `priority_hits` with `priority_tasks` separately from correctness.
-Use `--repeats 2` for a second
-attempt. A real provider on the whole suite also requires `--live-suite`.
+A correct defect or gap can coexist with incomplete work. Each row reports
+`unattempted` mandatory checks from the audit with no read attempt.
+`partial_runs` counts first attempts with at least one such check. Before
+a design exists there may be no audit targets. Inspect stop reasons too.
+Use `--repeats 2` for a second attempt. A real provider on the whole suite also requires `--live-suite`.
 Each case has its own budget. The suite has no global spending cap.
 If the CLI version changes, login is required or the selected model is
 unsupported, the suite stops. The `halted` field records `PROVIDER_CHANGED`,

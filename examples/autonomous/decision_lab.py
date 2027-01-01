@@ -215,6 +215,7 @@ async def evaluate(store, provider, trials, *, repeats=1):
                     "expected": trial.expected,
                     "expected_first": trial.expected_first,
                     "first_operation": None,
+                    "unattempted": None,
                     "correct": False,
                     "verdict": None,
                     "usage": None,
@@ -222,9 +223,14 @@ async def evaluate(store, provider, trials, *, repeats=1):
                 try:
                     run = await drive(store, req, trial.profile, trial.read, review, supervisor=supervisor)
                     report = run.snapshot()
+                    attempted = {a["check"] for a in report["actions"] if a["reads"]}
                     row.update(
                         correct=verified(trial, report),
                         first_operation=first_operation(report),
+                        unattempted=sum(
+                            c["target"]["mandatory"] and c["target"]["check"] not in attempted
+                            for c in report["audit"]["checks"]
+                        ),
                         verdict=report["verdict"],
                         usage=report["usage"],
                         reason=run.reason,
@@ -250,6 +256,7 @@ async def evaluate(store, provider, trials, *, repeats=1):
         times = sorted(r["elapsed_ms"] for r in first)
         priorities = [r for r in first if r["expected_first"] is not None]
         summary[arm] = {
+            "partial_runs": sum(bool(r["unattempted"]) for r in first),
             "priority_tasks": len(priorities),
             "priority_hits": sum(r["first_operation"] == r["expected_first"] for r in priorities),
             "verified_by_expected": {
