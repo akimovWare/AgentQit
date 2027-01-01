@@ -7,7 +7,7 @@ from typing import Annotated, Protocol
 from pydantic import Field
 
 from qa_autonomous.sdk.design import Fingerprint
-from qa_autonomous.sdk.messages import Id, Message, Positive, Text, UniqueJSON, Usage, digest, rejected
+from qa_autonomous.sdk.messages import Id, Message, Positive, Text, UniqueJSON, Usage, canonical, digest, rejected
 
 
 class ProviderPin(Message):
@@ -56,3 +56,19 @@ class Replay:
 
     async def aclose(self) -> None:
         self.entries = ()
+
+
+def output_schema(model: type[Message]) -> str:
+    # Keep the wire schema within the structured-output subset. Validate all bounds again locally.
+    def clean(item):
+        if isinstance(item, list):
+            return [clean(v) for v in item]
+        if isinstance(item, dict):
+            return {
+                k: clean(v)
+                for k, v in item.items()
+                if k not in {"title", "pattern", "minLength", "maxLength", "maxItems", "minItems"}
+            }
+        return item
+
+    return canonical(clean(model.model_json_schema())).decode()

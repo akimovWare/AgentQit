@@ -20,6 +20,7 @@ class Request(UniqueJSON, Message):
     project: Id
     goal: Id
     request_id: Id
+    planning_ref: Fingerprint | None = Field(default=None, exclude_if=lambda ref: ref is None)
     max_reads: Annotated[int, Field(ge=1, le=200)] = 20
     max_reviews: Annotated[int, Field(ge=1, le=20)] = 3
     seconds: Annotated[int, Field(ge=1, le=86400)] = 900

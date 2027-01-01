@@ -1,0 +1,20 @@
+{
+  "schema": "qa.planning/v1",
+  "project": "warehouse",
+  "search": {
+    "backend": "registry",
+    "page_size": 2,
+    "max_pages": 1,
+    "max_queries": 3,
+    "max_replans": 1
+  },
+  "model": {
+    "max_calls": 4,
+    "max_tokens": 48000,
+    "timeout": 60
+  },
+  "max_reads": 12,
+  "max_reviews": 2,
+  "seconds": 120,
+  "require_regression": false
+}
