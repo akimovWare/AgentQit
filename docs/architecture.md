@@ -49,6 +49,15 @@ inward dependencies from the runtime to QA, CLI, MCP and concrete products.
 MCP also stays independent of CLI and QA. An isolated Python process blocks
 all three interface and agent imports while planning against a frozen workspace.
 
+## Scoped product access
+
+The [two-client example](scoped-orders.md) binds one host-issued grant to
+each Python owner or MCP application. The runtime selects a private catalog,
+checks operation and input permissions and restricts session resources.
+The product validates the response and projects permitted fields before the
+runtime completes the journal entry. QA evaluates the resulting observations
+separately. Service authorization and filesystem isolation remain host duties.
+
 ## CLI command registration
 
 `qa_cli.app:main` assembles the Typer tree. Registry, configuration, product,

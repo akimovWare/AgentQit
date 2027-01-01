@@ -6,12 +6,14 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, Unpack
 
+from qa_runtime.access import WorkspaceAccess, denied
 from qa_runtime.adapters.credential_helper import UnavailableCredentialSource
 from qa_runtime.adapters.environment import EnvironmentCredentialSource
 from qa_runtime.adapters.vault import VaultCliCredentialSource
@@ -54,13 +56,17 @@ class WorkspaceApplication:
         http_factory: Callable[[], HttpPort] | None = None,
         mutations_allowed: bool = False,
         browser_factory: BrowserFactory | None = None,
+        access: WorkspaceAccess | None = None,
         session_clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self.access = access
+        if access is not None:
+            workspace = access.restrict(workspace)
         self.workspace = workspace
         self._env, self._http_factory = env, http_factory
         self._mutations_allowed = mutations_allowed
         self._closed = False
-        self.sessions = SessionManager(workspace, browser_factory=browser_factory, clock=session_clock)
+        self.sessions = SessionManager(workspace, browser_factory=browser_factory, clock=session_clock, access=access)
 
         def components(profile, credentials, redactor):
             result = workspace.plugin.build_components(profile, credentials, redactor)
@@ -76,6 +82,8 @@ class WorkspaceApplication:
         return self.workspace.registry.search_page(query, limit=limit, offset=offset, **filters)
 
     def describe_operation(self, operation_id: str) -> dict[str, Any]:
+        if self.access is not None:
+            self.access.require(operation_id)
         return SecretRedactor().redact(self.workspace.registry.describe(operation_id))
 
     async def plan(self, operation_id: str, params: dict[str, Any]) -> CommandResult:
@@ -89,6 +97,8 @@ class WorkspaceApplication:
     ) -> CommandResult:
         started_at, started = datetime.now(UTC), time.monotonic()
         try:
+            if self.access is not None:
+                self.access.require(operation_id)
             if self.workspace.registry.get(operation_id).mutating:
                 raise RuntimeFailure(
                     ExitCode.BLOCKED,
@@ -180,6 +190,12 @@ class WorkspaceApplication:
         try:
             if self._closed:
                 raise RuntimeFailure(ExitCode.ENVIRONMENT_UNAVAILABLE, "APPLICATION_CLOSED", "Application is closed")
+            grant = None
+            if self.access is not None:
+                if mode not in ("plan", "invoke") or (mode == "invoke" and session_id is None):
+                    raise denied()
+                params = deepcopy(params)
+                grant = self.access.require(operation_id, params)
             definition = self.workspace.registry.get(operation_id)
             if definition.mutating and mode == "invoke" and not self._mutations_allowed:
                 raise RuntimeFailure(
@@ -234,6 +250,7 @@ class WorkspaceApplication:
                     check_session=check_session,
                     timeout_seconds=budget,
                     plan_environment=self.workspace.profile.environment,
+                    grant=grant,
                 )
         except Exception as error:
             if isinstance(error, RuntimeFailure) and error.code == "SESSION_EXPIRED":

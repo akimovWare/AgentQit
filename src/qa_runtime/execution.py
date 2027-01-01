@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 import anyio
 
+from qa_runtime.access import OperationGrant
 from qa_runtime.contracts import CommandResult, ExitCode, ResultStatus
 from qa_runtime.engine import QaRuntime
 from qa_runtime.errors import RuntimeFailure
@@ -107,6 +108,7 @@ async def execute_operation(
     run: tuple[Path, EvidenceScope] | None = None,
     plan_environment: str = "local",
     plan_details: dict[str, Any] | None = None,
+    grant: OperationGrant | None = None,
 ) -> CommandResult:
     """Execute with a session lease or close the single-use runtime after evidence."""
     started_at, started = datetime.now(UTC), time.monotonic()
@@ -197,6 +199,8 @@ async def execute_operation(
         try:
             # Leave the pending attempt intact on external cancellation. Once
             # dispatch has returned, record the outcome before awaiting cleanup.
+            if result is not None and grant is not None and mode == "invoke":
+                grant.project(result)
             if result is not None and attempt is not None:
                 result = runtime.redact_result(result)
                 if session is not None and session.opaque_evidence:

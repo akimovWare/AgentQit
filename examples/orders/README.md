@@ -5,6 +5,15 @@ this application's order rules. Expectations live in
 [requirements.md](src/qa_product_orders/requirements.md); the catalog is pinned to
 [the included contract](src/qa_product_orders/openapi.json).
 
+## Support and QA clients
+
+Run the [two-client example](../../docs/scoped-orders.md) to check access
+to a single order, compare Python with MCP and review cancellation against
+API, UI and inventory evidence. The [adapter](src/qa_product_orders/access.py)
+publishes observations. The [QA rule](../autonomous/orders_qa.py) chooses
+the required evidence. The smaller example below demonstrates reassessment
+of two individual status checks.
+
 ## Review a cancellation offline
 
 From the repository root with uv and Python 3.12–3.14, run both local packages
