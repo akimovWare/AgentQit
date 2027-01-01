@@ -34,7 +34,15 @@ from pathlib import Path
 if sys.argv[1]=="--version":
     print("codex-cli example")
     sys.exit(0)
+if sys.argv[1:]==["login","status"]:
+    print("Logged in using ChatGPT",file=sys.stderr)
+    sys.exit(0)
 args=sys.argv
+assert 'forced_login_method="chatgpt"' in args
+assert os.environ["HTTPS_PROXY"]=="http://routing.invalid:8443"
+assert os.environ["NO_PROXY"]=="localhost"
+assert os.environ["SSL_CERT_FILE"]=="trusted.pem"
+assert "CODEX_API_KEY" not in os.environ and "OPENAI_BASE_URL" not in os.environ
 assert args[1]=="exec" and "--json" in args and "--ephemeral" in args
 assert args[args.index("--sandbox")+1]=="read-only"
 assert "OPENAI_API_KEY" not in os.environ and "CUSTOM_SECRET" not in os.environ
@@ -47,6 +55,11 @@ print(json.dumps({"type":"turn.completed","usage":{"input_tokens":12,"output_tok
 """
     )
     executable.chmod(0o700)
+    monkeypatch.setenv("HTTPS_PROXY", "http://routing.invalid:8443")
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    monkeypatch.setenv("SSL_CERT_FILE", "trusted.pem")
+    monkeypatch.setenv("CODEX_API_KEY", "synthetic")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://alternate.invalid")
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
     monkeypatch.setenv("CUSTOM_SECRET", "synthetic")
     provider = Codex(executable, model="example", version="codex-cli example")
@@ -153,3 +166,28 @@ async def test_read_only_pilot(tmp_path, mode):
             assert result.snapshot()["verdict"] == "INCONCLUSIVE" and not result.samples
             if mode != "unrelated":
                 assert not calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("login", ["Not logged in", "Logged in using an API key", "Logged in using ChatGPT"])
+async def test_codex_refuses_key_login_and_reports_expired_session(tmp_path, login):
+    executable = tmp_path / "peer"
+    sent = tmp_path / "sent"
+    executable.write_text(f"""#!{sys.executable}
+import json,sys
+from pathlib import Path
+if sys.argv[1]=="--version":
+    print("example")
+elif sys.argv[1:]==["login","status"]:
+    print({login!r},file=sys.stderr)
+else:
+    Path({str(sent)!r}).touch()
+    print(json.dumps(dict(type="turn.failed",error=dict(message="Please sign in again. private-example"))))
+    sys.exit(1)
+""")
+    executable.chmod(0o700)
+    with pytest.raises(RuntimeFailure) as failure:
+        await Codex(executable, model="example", version="example").complete(PROMPT)
+    assert failure.value.code == "MODEL_LOGIN_REQUIRED"
+    assert "private-example" not in str(failure.value)
+    assert sent.exists() == (login == "Logged in using ChatGPT")

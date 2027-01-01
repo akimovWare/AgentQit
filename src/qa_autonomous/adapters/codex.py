@@ -13,6 +13,49 @@ from tempfile import TemporaryDirectory
 from qa_autonomous.sdk.completion import Completion, Prompt, ProviderPin
 from qa_autonomous.sdk.messages import Usage, digest, rejected
 
+# Preserve the host's routing and TLS verification without inheriting application
+# credentials, model API keys, alternate API endpoints, or the caller's full environment.
+_CLI_ENV = (
+    "HOME",
+    "CODEX_HOME",
+    "PATH",
+    "LANG",
+    "TMPDIR",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CODEX_PROXY_CERT",
+)
+
+
+def _failure(lines: list[bytes]) -> str:
+    # Never put raw provider diagnostics in an exception or the journal.
+    for raw in lines:
+        try:
+            event = json.loads(raw)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict) or event.get("type") not in {"error", "turn.failed"}:
+            continue
+        detail = event.get("error") or event
+        message = str(detail.get("message", "") if isinstance(detail, dict) else detail).lower()
+        if any(
+            text in message
+            for text in (
+                "access token could not be refreshed",
+                "please sign in again",
+                "401 unauthorized",
+                "please log in again",
+            )
+        ):
+            return "MODEL_LOGIN_REQUIRED"
+    return "MODEL_UNAVAILABLE"
+
 
 def _parse(lines: list[bytes], prompt: Prompt) -> Completion:
     answer = usage = None
@@ -31,7 +74,7 @@ def _parse(lines: list[bytes], prompt: Prompt) -> Completion:
             }
             or usage is not None
         ):
-            raise rejected("MODEL_UNAVAILABLE")
+            raise rejected(_failure(lines))
         if kind in {"item.started", "item.completed", "item.updated"}:
             item = event["item"]
             if item["type"] not in {"agent_message", "reasoning"}:
@@ -58,7 +101,8 @@ class Codex:
         self.pin = ProviderPin(provider="codex", version=version, model=model)
 
     async def _invoke(self, directory: str, args: list[str], data: bytes) -> list[bytes]:
-        env = {k: os.environ[k] for k in ("HOME", "CODEX_HOME", "PATH", "LANG", "TMPDIR") if k in os.environ}
+        env = {key: os.environ[key] for key in _CLI_ENV if key in os.environ}
+        login_status = args == ["login", "status"]
         proc = await asyncio.create_subprocess_exec(
             str(self.executable),
             *args,
@@ -66,7 +110,7 @@ class Codex:
             env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.STDOUT if login_status else asyncio.subprocess.DEVNULL,
             limit=131072,
         )
         try:
@@ -80,8 +124,13 @@ class Codex:
                 if total > 524288:
                     raise rejected("REPLY_TOO_LARGE")
                 lines.append(line)
-            if await proc.wait():
-                raise rejected("MODEL_UNAVAILABLE")
+            code = await proc.wait()
+            if login_status:
+                if code or not any(line.strip() == b"Logged in using ChatGPT" for line in lines):
+                    raise rejected("MODEL_LOGIN_REQUIRED")
+                return []
+            if code:
+                raise rejected(_failure(lines))
             return lines
         finally:
             if proc.returncode is None:
@@ -94,6 +143,7 @@ class Codex:
             actual = b"".join(await self._invoke(work, ["--version"], b"")).decode().strip()
             if actual != self.pin.version:
                 raise rejected("PROVIDER_CHANGED")
+            await self._invoke(work, ["login", "status"], b"")
             schema = Path(work) / "response.json"
             schema.write_text(prompt.output_schema, encoding="utf-8")
             args = [
@@ -113,6 +163,8 @@ class Codex:
                 "multi_agent",
                 "-c",
                 'web_search="disabled"',
+                "-c",
+                'forced_login_method="chatgpt"',
                 "--model",
                 self.pin.model,
                 "--json",

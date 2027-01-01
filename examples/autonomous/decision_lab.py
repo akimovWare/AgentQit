@@ -184,6 +184,7 @@ def verified(trial, report):
 async def evaluate(store, provider, trials, *, repeats=1):
     """Keep first attempts, errors, costs and retries separate. Never pass trial metadata to providers."""
     rows = []
+    halted = None
     for index, trial in enumerate(trials):
         for label, supervisor in (("control", None), ("candidate", Supervisor(trial.task, provider))):
             for attempt in range(1, repeats + 1):
@@ -218,6 +219,11 @@ async def evaluate(store, provider, trials, *, repeats=1):
                     row.update(reason=error.code)
                 row["elapsed_ms"] = round((monotonic() - start) * 1000)
                 rows.append(row)
+                if label == "candidate" and row["reason"] in {"MODEL_LOGIN_REQUIRED", "PROVIDER_CHANGED"}:
+                    halted = row["reason"]
+                    break
+        if halted:
+            break
     summary = {}
     for arm in ("control", "candidate"):
         all_rows = [r for r in rows if r["arm"] == arm]
@@ -237,7 +243,7 @@ async def evaluate(store, provider, trials, *, repeats=1):
             "tokens_all_attempts": None if None in tokens else sum(tokens),
             "currency_cost": None,
         }
-    return {"provider": provider.pin.model_dump(), "summary": summary, "rows": rows}
+    return {"provider": provider.pin.model_dump(), "summary": summary, "rows": rows, "halted": halted}
 
 
 def suite(seed: int):

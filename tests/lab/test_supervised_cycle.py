@@ -267,3 +267,18 @@ async def test_replay_continues_after_a_process_boundary(tmp_path):
     await run(store, trial, replay(), key="replay", steps=1)
     done = await run(store, trial, replay(), key="replay")
     assert done.snapshot()["verdict"] == "PASS" and done.session.tokens == 0
+
+
+@pytest.mark.anyio
+async def test_suite_halts_on_invalid_login(tmp_path):
+    from qa_autonomous.sdk.messages import rejected
+
+    class Expired(Spy):
+        async def complete(self, prompt):
+            raise rejected("MODEL_LOGIN_REQUIRED")
+
+    result = await evaluate(SQLiteCycles(tmp_path / "runs.db"), Expired(), suite(42)[:3], repeats=2)
+    assert result["halted"] == "MODEL_LOGIN_REQUIRED"
+    assert result["summary"]["candidate"]["first_attempts"] == 1
+    assert result["summary"]["candidate"]["correct"] == 0
+    assert result["rows"][-1]["usage"]["tokens"] is None

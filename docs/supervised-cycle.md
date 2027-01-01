@@ -56,8 +56,9 @@ endpoint, credential, catalog or project.
   single-operation protocol.
 - The [Codex adapter](../src/qa_autonomous/adapters/codex.py) uses
   `codex exec --json --output-schema`
-  with a pinned CLI version, model and structured output. Login remains
-  with the CLI. Only use a trusted installation and a dedicated account
+  with a pinned CLI version, model and structured output. It requires
+  ChatGPT login and leaves authentication to the CLI. Only use a trusted
+  installation and a dedicated account
   or home directory with no unrelated tools or credentials. The adapter
   starts in an empty directory, ignores user configuration, requests
   read-only execution and disables shell, web search, plugins and
@@ -74,8 +75,11 @@ endpoint, credential, catalog or project.
 
 First confirm the CLI login, plan limits, selected model and approved
 data. Each turn can consume account quota. The example requires an
-absolute CLI path, exact version string and model name. No API key is
-needed by the offline suite. The following example sends a synthetic
+absolute CLI path, exact version string and model name. The adapter
+checks `codex login status` and refuses API key sessions. It passes
+host HTTP and HTTPS proxy, bypass and certificate settings to the CLI
+but excludes provider API keys and endpoint overrides from the environment.
+The following example sends a synthetic
 task through the locally authenticated CLI when explicitly invoked.
 
 ```sh
@@ -86,6 +90,12 @@ uv run --frozen python -m examples.autonomous.decision_lab \
   --executable "$(command -v codex)" --version "$(codex --version)" \
   --model "$APPROVED_MODEL"
 ```
+
+A local login can be stale. If a turn returns `MODEL_LOGIN_REQUIRED`,
+sign in again with ChatGPT using the same CLI home and start a new
+request ID. The runner does not retry the failed request or switch to
+another credential. Check the JSON result for the cycle status and
+reason even when the command itself succeeds.
 
 The adapter checks the executable's reported version before sending the
 prompt. Use a verified binary and a compatible CLI supporting the listed
@@ -133,6 +143,10 @@ observation. It counts first attempts separately, includes failures and keeps
 every retry, elapsed time and reported usage. Use `--repeats 2` for a second
 attempt. A real provider on the whole suite also requires `--live-suite`.
 Each case has its own budget. The suite has no global spending cap.
+If the CLI version changes or login is required, `halted` records
+`PROVIDER_CHANGED` or `MODEL_LOGIN_REQUIRED` and the suite stops.
+The summary only covers attempted runs. A complete suite sets `halted`
+to null.
 
 This exercise verifies the evaluation harness. The variants share scenario
 families and the approved checks are supplied. Passing them cannot establish
