@@ -75,7 +75,8 @@ endpoint, credential, catalog or project.
 
 First confirm the CLI login, plan limits, selected model and approved
 data. Each turn can consume account quota. The example requires an
-absolute CLI path, exact version string and model name. The adapter
+absolute CLI path, exact version string and a model available to that
+ChatGPT account. The adapter
 checks `codex login status` and refuses API key sessions. It passes
 host HTTP and HTTPS proxy, bypass and certificate settings to the CLI
 but excludes provider API keys and endpoint overrides from the environment.
@@ -112,7 +113,8 @@ replay turns count as decisions and consume zero provider tokens.
 1. The first turn receives reviewed rules, change excerpts, task, objective
    names, capabilities, approved levels and remaining read and call limits.
    The prompt omits the subject, build, fixture label, oracle, raw responses,
-   credentials and operation inputs.
+   credentials and operation inputs. The supervisor asks for the objective
+   matching the requested priority, falling back to the highest risk.
 2. A direct design binds one scenario per objective. It bypasses
    `TableDesigner`. For structured factors the provider proposes boundaries
    and chooses the table tool. The host expands the approved vectors and
@@ -140,11 +142,18 @@ control and scripted candidate. Five Orders tasks and five credit thresholds
 each have a matching, defective and incomplete fixture. The evaluator keeps
 labels outside prompts and checks the failing operation or the exact missing
 observation. It counts first attempts separately, includes failures and keeps
-every retry, elapsed time and reported usage. Use `--repeats 2` for a second
+every retry, elapsed time and reported usage. It also compares the first
+attempted operation with an optional `expected_first` label, even when
+the read fails. A blocked plan counts as a miss for a labeled task.
+The sample labels 12 Orders trials. The three agreement checks allow
+either surface to go first and the credit trials have one objective.
+Compare `priority_hits` with `priority_tasks` separately from correctness.
+Use `--repeats 2` for a second
 attempt. A real provider on the whole suite also requires `--live-suite`.
 Each case has its own budget. The suite has no global spending cap.
-If the CLI version changes or login is required, `halted` records
-`PROVIDER_CHANGED` or `MODEL_LOGIN_REQUIRED` and the suite stops.
+If the CLI version changes, login is required or the selected model is
+unsupported, the suite stops. The `halted` field records `PROVIDER_CHANGED`,
+`MODEL_LOGIN_REQUIRED` or `MODEL_UNSUPPORTED` respectively.
 The summary only covers attempted runs. A complete suite sets `halted`
 to null.
 

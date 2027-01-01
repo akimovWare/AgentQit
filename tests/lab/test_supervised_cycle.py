@@ -270,15 +270,39 @@ async def test_replay_continues_after_a_process_boundary(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_suite_halts_on_invalid_login(tmp_path):
+@pytest.mark.parametrize("reason", ["MODEL_LOGIN_REQUIRED", "MODEL_UNSUPPORTED", "PROVIDER_CHANGED"])
+async def test_suite_halts_on_unusable_provider(tmp_path, reason):
     from qa_autonomous.sdk.messages import rejected
 
     class Expired(Spy):
         async def complete(self, prompt):
-            raise rejected("MODEL_LOGIN_REQUIRED")
+            raise rejected(reason)
 
     result = await evaluate(SQLiteCycles(tmp_path / "runs.db"), Expired(), suite(42)[:3], repeats=2)
-    assert result["halted"] == "MODEL_LOGIN_REQUIRED"
+    assert result["halted"] == reason
     assert result["summary"]["candidate"]["first_attempts"] == 1
     assert result["summary"]["candidate"]["correct"] == 0
     assert result["rows"][-1]["usage"]["tokens"] is None
+
+
+@pytest.mark.anyio
+async def test_first_attempt_priority_is_independent_of_verdict(tmp_path):
+    # The quoted objective is absent in the paraphrase. The script misses it,
+    # but mandatory coverage still finds the defect.
+    trials = [
+        orders(0, "INCONCLUSIVE"),
+        replace(orders(1, "FAIL"), task="Start with the backend response."),
+        orders(3, "PASS"),
+        access(10, "PASS"),
+    ]
+    spy = Spy()
+    result = await evaluate(SQLiteCycles(tmp_path / "runs.db"), spy, trials, repeats=2)
+    candidate = result["summary"]["candidate"]
+    assert candidate["correct"] == 4
+    assert candidate["priority_tasks"] == 2 and candidate["priority_hits"] == 1
+    assert result["summary"]["control"]["priority_hits"] == 0
+    assert all("expected_first" not in p.data for p in spy.prompts)
+    assert [r["first_operation"] for r in result["rows"] if r["arm"] == "candidate" and r["attempt"] == 1][:2] == [
+        "browser.observe",
+        "orders.list",
+    ]

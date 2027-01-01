@@ -78,6 +78,7 @@ class Trial:
     expected: str
     target: str
     gap: str
+    expected_first: str | None = None
 
 
 def access(threshold: int, outcome: str, *, approved: int | None = None) -> Trial:
@@ -153,9 +154,19 @@ def orders(i: int, outcome: str) -> Trial:
                 return sample.model_copy(update={"value": False if capability == "inventory" else "CREATED"})
         return sample
 
-    return Trial(
-        source.profile, task, read, outcome, source.profile.check(capability).binding.operation, "OBSERVATION_MISSING"
-    )
+    target = source.profile.check(capability).binding.operation
+    # Agreement between two surfaces permits either starting point.
+    return Trial(source.profile, task, read, outcome, target, "OBSERVATION_MISSING", None if i == 3 else target)
+
+
+def first_operation(report):
+    if not report["actions"]:
+        return None
+    first = report["actions"][0]["check"]
+    for check in report["audit"]["checks"]:
+        if check["target"]["check"] == first:
+            return check["target"]["operation"]
+    return None
 
 
 def verified(trial, report):
@@ -202,6 +213,8 @@ async def evaluate(store, provider, trials, *, repeats=1):
                     "attempt": attempt,
                     "request": req.request_id,
                     "expected": trial.expected,
+                    "expected_first": trial.expected_first,
+                    "first_operation": None,
                     "correct": False,
                     "verdict": None,
                     "usage": None,
@@ -211,6 +224,7 @@ async def evaluate(store, provider, trials, *, repeats=1):
                     report = run.snapshot()
                     row.update(
                         correct=verified(trial, report),
+                        first_operation=first_operation(report),
                         verdict=report["verdict"],
                         usage=report["usage"],
                         reason=run.reason,
@@ -219,7 +233,11 @@ async def evaluate(store, provider, trials, *, repeats=1):
                     row.update(reason=error.code)
                 row["elapsed_ms"] = round((monotonic() - start) * 1000)
                 rows.append(row)
-                if label == "candidate" and row["reason"] in {"MODEL_LOGIN_REQUIRED", "PROVIDER_CHANGED"}:
+                if label == "candidate" and row["reason"] in {
+                    "MODEL_LOGIN_REQUIRED",
+                    "MODEL_UNSUPPORTED",
+                    "PROVIDER_CHANGED",
+                }:
                     halted = row["reason"]
                     break
         if halted:
@@ -230,7 +248,10 @@ async def evaluate(store, provider, trials, *, repeats=1):
         first = [r for r in all_rows if r["attempt"] == 1]
         tokens = [r["usage"]["tokens"] if r["usage"] else None for r in all_rows]
         times = sorted(r["elapsed_ms"] for r in first)
+        priorities = [r for r in first if r["expected_first"] is not None]
         summary[arm] = {
+            "priority_tasks": len(priorities),
+            "priority_hits": sum(r["first_operation"] == r["expected_first"] for r in priorities),
             "verified_by_expected": {
                 v: sum(r["correct"] and r["expected"] == v for r in first) for v in ("PASS", "FAIL", "INCONCLUSIVE")
             },

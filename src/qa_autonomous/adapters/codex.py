@@ -44,6 +44,8 @@ def _failure(lines: list[bytes]) -> str:
             continue
         detail = event.get("error") or event
         message = str(detail.get("message", "") if isinstance(detail, dict) else detail).lower()
+        if "model is not supported when using codex with a chatgpt account" in message:
+            return "MODEL_UNSUPPORTED"
         if any(
             text in message
             for text in (

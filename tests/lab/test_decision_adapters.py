@@ -191,3 +191,10 @@ else:
     assert failure.value.code == "MODEL_LOGIN_REQUIRED"
     assert "private-example" not in str(failure.value)
     assert sent.exists() == (login == "Logged in using ChatGPT")
+
+
+def test_unsupported_subscription_model():
+    event = {"type": "error", "message": "The 'demo' model is not supported when using Codex with a ChatGPT account."}
+    with pytest.raises(RuntimeFailure) as exc:
+        _parse([json.dumps(event).encode()], PROMPT)
+    assert exc.value.code == "MODEL_UNSUPPORTED"
