@@ -50,7 +50,10 @@ AgentQit client, a pinned structured completion provider, the current
 permission callback, an optional shared secret redactor and these inputs.
 
 - `PageRules` pins the project, build, rule ID, revision, requirement,
-  subject, ordered member IDs, total and field names. Use nonnegative
+  subject, member IDs, total and field names. Set `ordered_members=True`
+  when the requirement defines their order. Supply a `PageWindow` for
+  contracts that echo page number and size. Missing or mismatched
+  coordinates and oversized pages leave evidence gaps. Use nonnegative
   integer IDs. Set `owner=None` only when the approved schema omits that
   link. Select the subject and page before starting. The host does not
   discover objects or page through a service.
@@ -89,7 +92,7 @@ the packet.
 The [QA evaluator](../src/qa_autonomous/feature/collections.py) compares
 child ID sets for the same subject. It distinguishes empty lists from
 missing fields, duplicates, malformed IDs and foreign records. It checks
-ordered page membership and total separately. Optional `reference`
+page membership and total separately. Optional `reference`
 compares the detail collection with an approved set from the same build.
 The evaluator requires fresh, independent evidence for each side of a
 discrepancy. Confirmed differences yield FAIL even with other gaps.

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from qa_autonomous.adapters.investigation import Endpoint, investigate
-from qa_autonomous.feature.collections import PageRules
+from qa_autonomous.feature.collections import PageRules, PageWindow
 from qa_autonomous.sdk.completion import Completion, Prompt, ProviderPin
 from qa_autonomous.sdk.messages import Usage, canonical, digest
 from qa_runtime.api import AgentQit
@@ -27,6 +27,8 @@ def approved(case):
         requirement="Compare lines of order 41 across detail and page. Check page members in order and total count.",
         subject=41,
         members=(41, 52),
+        ordered_members=True,
+        window=PageWindow(number=0, size=2),
         total=120,
         children="lines",
         owner="orderId",
@@ -55,7 +57,7 @@ class Port:
                 del record["lines"]
             elif self.case == "wrong":
                 lines[0]["orderId"] = 52
-            record = {"content": [record, {"id": 52, "note": "unrelated"}], "totalElements": 120}
+            record = {"page": 0, "size": 2, "content": [record, {"id": 52, "note": "unrelated"}], "totalElements": 120}
         return HttpResult(status_code=200, body=record)
 
     async def aclose(self):

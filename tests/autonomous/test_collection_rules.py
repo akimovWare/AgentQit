@@ -2,7 +2,7 @@
 
 import pytest
 
-from qa_autonomous.feature.collections import PageRules, assess_page, project
+from qa_autonomous.feature.collections import PageRules, PageWindow, assess_page, project
 from qa_runtime.decisions import Observation
 from qa_runtime.errors import RuntimeFailure
 
@@ -21,8 +21,8 @@ RULES = PageRules(
 ROW = {"id": 3, "books": [{"shelf": 3, "id": 101}, {"shelf": 3, "id": 102}]}
 
 
-def observe(n, action, body):
-    result = project(RULES, action, status=200, body=body, session=f"S{n}", attempt=f"A{n}")
+def observe(n, action, body, rules=RULES):
+    result = project(rules, action, status=200, body=body, session=f"S{n}", attempt=f"A{n}")
     return Observation(**result.model_dump(), at=100 + n, action=action, ref=f"R{n}")
 
 
@@ -74,3 +74,29 @@ def test_confirmation_needs_a_fresh_pair_and_cannot_use_a_duplicate_receipt():
     with pytest.raises(RuntimeFailure) as err:
         assess_page(RULES, (detail, mismatch, repeat, mismatch), 105, 20)
     assert err.value.code == "DUPLICATE_RECEIPT"
+
+
+@pytest.mark.parametrize(
+    ("change", "gap"),
+    [
+        ({"page": False}, "MISSING_PAGE_COORDINATES"),
+        ({"page": 2}, "WRONG_PAGE"),
+        ({"size": 8}, "WRONG_PAGE"),
+        ({"content": [ROW, {"id": 4}, {"id": 5}]}, "PAGE_OVERFLOW"),
+    ],
+)
+def test_wrong_page_is_a_gap_even_if_it_includes_the_subject(change, gap):
+    rule = RULES.model_copy(update={"window": PageWindow(number=0, size=2)})
+    body = {"content": [ROW, {"id": 4}], "page": 0, "size": 2, "totalElements": 12, **change}
+    reading = observe(1, "page", body, rule)
+    assert not reading.fields and reading.gaps == (gap,)
+    checks = assess_page(rule, (reading,), 103, 20)
+    assert all(c.state == "open" and c.reason == gap and c.refs == ("R1",) for c in checks)
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_order_only_matters_when_required(ordered):
+    rule = RULES.model_copy(update={"ordered_members": ordered})
+    response = observe(1, "page", {"content": [{"id": 4}, ROW], "totalElements": 12}, rule)
+    check = assess_page(rule, (response,), 102, 20)[1]
+    assert check.state == ("confirm" if ordered else "resolved")

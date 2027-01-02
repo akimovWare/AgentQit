@@ -4,8 +4,27 @@ from typing import Literal, Self
 
 from pydantic import model_validator
 
-from qa_autonomous.sdk.messages import Count, Id, Message, Text, UniqueJSON, rejected
+from qa_autonomous.sdk.messages import Count, Id, Message, Positive, Text, UniqueJSON, rejected
 from qa_runtime.decisions import Assessment, Observation, Reading
+
+
+class PageWindow(Message):
+    """Optional response coordinates for a pinned page request."""
+
+    number: Count
+    size: Positive
+    number_field: Id = "page"
+    size_field: Id = "size"
+
+    def gap(self, body, rows):
+        for key, value in ((self.number_field, self.number), (self.size_field, self.size)):
+            if not _id(body.get(key)):
+                return "MISSING_PAGE_COORDINATES"
+            if body[key] != value:
+                return "WRONG_PAGE"
+        if isinstance(rows, list) and len(rows) > self.size:
+            return "PAGE_OVERFLOW"
+        return None
 
 
 class PageRules(UniqueJSON, Message):
@@ -20,12 +39,18 @@ class PageRules(UniqueJSON, Message):
     children: Id
     owner: Id | None
     reference: tuple[Count, ...] | None = None
+    window: PageWindow | None = None
+    ordered_members: bool = False
     identifier: Id = "id"
     content: Id = "content"
     count_field: Id = "totalElements"
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
+        if self.window:
+            fields = {self.content, self.count_field, self.window.number_field, self.window.size_field}
+            if len(fields) != 4 or len(self.members) > self.window.size:
+                raise ValueError("Use distinct page fields and a valid page size")
         if (
             not self.requirement.strip()
             or self.identifier in (self.children, self.owner)
@@ -88,7 +113,11 @@ def project(
             _children(rule, body, fields, gaps)
     else:
         rows = body.get(rule.content)
-        if not isinstance(rows, list) or any(not isinstance(r, dict) or not _id(r.get(rule.identifier)) for r in rows):
+        if rule.window and (gap := rule.window.gap(body, rows)):
+            gaps.append(gap)
+        elif not isinstance(rows, list) or any(
+            not isinstance(r, dict) or not _id(r.get(rule.identifier)) for r in rows
+        ):
             gaps.append("INVALID_PAGE")
         else:
             members = [r[rule.identifier] for r in rows]
@@ -97,7 +126,7 @@ def project(
             elif rule.subject not in members:
                 gaps.append("WRONG_SUBJECT")
             else:
-                fields["members"] = members
+                fields["members"] = members if rule.ordered_members else sorted(members)
                 _children(rule, rows[members.index(rule.subject)], fields, gaps)
                 if _id(body.get(rule.count_field)):
                     fields["total"] = body[rule.count_field]
@@ -151,7 +180,7 @@ def _assess(rule, fact, history, now, freshness):
         elif fact == "reference":
             match = values[0] == sorted(rule.reference)
         elif fact == "members":
-            match = values[0] == list(rule.members)
+            match = values[0] == (list(rule.members) if rule.ordered_members else sorted(rule.members))
         else:
             match = values[0] == rule.total
         if first is not None:
