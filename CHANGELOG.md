@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [Accept tasks before planning](docs/task-ledger.md), replay decisions,
+  track versioned cards and inspect legacy reports without modifying them.
+  Check multiple [named signals](docs/obligation-planning.md#check-several-signals-from-one-operation)
+  from the same operation against independent approved objectives.
+
 - [Create an offline workspace](docs/project-onboarding.md) from local OpenAPI
   with `qa workspace onboard`. Review selected GETs, skipped declarations and
   response schema links. Both import paths now preserve signed int32 bounds.

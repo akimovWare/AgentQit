@@ -96,6 +96,20 @@ class SQLiteCycles:
                 raise rejected("RUN_NOT_FOUND")
             return read_bundle(db, run.run_id, run.snapshot())
 
+    async def lookup(self, project: str, request_id: str) -> Cycle | None:
+        def read():
+            if not self._db.path.exists():
+                return None
+            with self._db.transaction() as db:
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE name='cycle_log'").fetchone():
+                    return None
+                return self._latest(db, project, request_id)
+
+        try:
+            return await asyncio.to_thread(read)
+        except (OSError, sqlite3.Error):
+            raise rejected("CYCLE_STORE_ERROR") from None
+
     async def start(self, run: Cycle) -> Cycle:
         return await asyncio.to_thread(self._start, run)
 

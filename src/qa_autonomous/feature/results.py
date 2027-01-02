@@ -2,7 +2,7 @@
 
 from typing import Literal, Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from qa_autonomous.feature.runner import Signal
 from qa_autonomous.sdk.messages import Id, Message, Operation, Text, UniqueJSON
@@ -10,6 +10,7 @@ from qa_autonomous.sdk.messages import Id, Message, Operation, Text, UniqueJSON
 
 class ResultContract(Message):
     operation: Operation
+    signal: Id | None = Field(default=None, exclude_if=lambda value: value is None)
     type: Literal["boolean", "integer", "string"]
     description: Text
     enum: tuple[Id, ...] = ()
