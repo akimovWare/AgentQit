@@ -80,9 +80,10 @@ async def test_replan_only_missing_fact_and_resume(trial, backend):
     spy = Spy()
     policy = settings(backend=backend)
     record = await trial.plan(policy, spy)
-    assert len(spy.prompts) == 3
-    design, first, retry = spy.prompts
+    assert len(spy.prompts) == 4
+    design, first, retry, prediction = spy.prompts
     assert all(word not in design.data for word in ("stock.onhand", "objectives", "subject", "sample", "checks"))
+    assert "expected" not in design.output_schema and "EXPIRED" in prediction.output_schema
     assert list(json.loads(first.data)) == ["F0", "F1", "F2"]
     assert list(json.loads(retry.data)) == ["F2"]
     assert "stock.update" not in retry.data
@@ -98,7 +99,7 @@ async def test_replan_only_missing_fact_and_resume(trial, backend):
     failures = [row for row in report["audit"]["checks"] if row["verdict"] == "FAIL"]
     assert len(failures) == 1 and failures[0]["target"]["operation"] == "stock.onhand"
     assert len(failures[0]["evidence"]["refs"]) == 2
-    assert (await trial.execute(restored))[1] == done and len(spy.prompts) == 3
+    assert (await trial.execute(restored))[1] == done and len(spy.prompts) == 4
 
 
 @pytest.mark.anyio
@@ -106,7 +107,7 @@ async def test_project_disables_retries_without_granting_partial_pass(trial):
     spy = Spy()
     record = await trial.plan(settings(max_replans=0), spy)
     coverage, cycle = await trial.execute(record)
-    assert cycle is None and len(spy.prompts) == 2
+    assert cycle is None and len(spy.prompts) == 3
     assert {(gap.reason, gap.ref) for gap in coverage.gaps} == {
         ("NO_SELECTION", "fact-2"),
         ("MISSING_OBLIGATION", "onhand"),
@@ -134,13 +135,15 @@ async def test_model_cannot_relax_approved_coverage(trial, fault, reason):
                 facts.pop(2)
             if fault == "downgrade":
                 facts[2]["category"] = "exploratory"
-            if fault == "wrong":
-                facts[2]["expected"] = 8
             if fault == "change":
                 answer["changes"] = []
             if fault == "duplicate":
                 facts[1]["queries"] = ["reservation status"]
-                facts[1]["expected"] = "EXPIRED"
+        if "values" in answer:
+            if fault == "wrong":
+                answer["values"]["F2"] = 8
+            if fault == "duplicate":
+                answer["values"]["F1"] = "EXPIRED"
         if turn == 2 and fault in {"duplicate", "unapproved"}:
             answer["choices"]["F1" if fault == "duplicate" else "F2"] = {"key": "T0", "refinement": None}
 
@@ -200,7 +203,7 @@ async def test_no_progress_does_not_spend_more_calls(trial):
 
     spy = Spy(repeat)
     record = await trial.plan(settings(max_replans=12), spy)
-    assert len(spy.prompts) == 2 and len(record.plan.selected()) == 2
+    assert len(spy.prompts) == 3 and len(record.plan.selected()) == 2
 
 
 @pytest.mark.anyio
@@ -245,7 +248,7 @@ async def test_redaction_on_planner_inputs_and_answers(trial):
     redactor.register("Expiration job finished")
     await trial.plan(settings(), spy, redactor=redactor)
     assert "Expiration job finished" not in spy.prompts[0].data
-    redactor.register("Hold state")
+    redactor.register("Hold expires")
     with pytest.raises(RuntimeFailure) as exc:
         await trial.plan(settings(), spy, redactor=redactor)
     assert exc.value.code == "INVALID_ADVICE"
@@ -323,3 +326,153 @@ async def test_execution_budgets_are_applied_and_pinned(trial):
     with pytest.raises(RuntimeFailure) as exc:
         await trial.execute(new)
     assert exc.value.code == "REQUEST_CONFLICT"
+
+
+@pytest.mark.anyio
+async def test_full_catalog_shared_once_and_predictions_scoped(trial, monkeypatch):
+    def unexpected(*args):
+        pytest.fail("Full mode should not open a search backend")
+
+    monkeypatch.setattr("qa_autonomous.adapters.planning.catalog_search", unexpected)
+    spy = Spy()
+    record = await trial.plan(settings(mode="full", backend="fts5", max_candidates=1), spy)
+    design, select, predict = spy.prompts
+    assert "stock." not in design.data and "expected" not in design.output_schema
+    packet = json.loads(select.data)
+    ids = [item["operation"] for item in packet["candidates"].values()]
+    assert ids == sorted(set(trial.registry.ids()) - {"stock.update"})
+    assert list(packet["facts"]) == ["F0", "F1", "F2"]
+    assert all(select.data.count(op) == 1 for op in ids)
+    assert select.output_schema.count('"T0"') == 1 and "CONSUMED" not in select.data
+    assert "stock.events" not in predict.data and "stock.allocated" not in predict.data
+    assert "objectives" not in predict.data and "checks" not in predict.data
+    facts = json.loads(predict.data)["facts"]
+    assert facts["F0"]["result"]["enum"] == ["ACTIVE", "EXPIRED", "CONSUMED"]
+    assert facts["F1"]["result"]["type"] == "integer"
+    assert facts["F1"]["rule"] == trial.profile.feature.sources[0].excerpt
+    assert record.plan.predictions.values == {"F0": "EXPIRED", "F1": 11, "F2": 11}
+    assert record.plan.mode == "full"
+    assert record.plan.full_catalog_tokens == sum(
+        len(s.encode()) for s in (select.instructions, select.data, select.output_schema)
+    )
+    assert not (await trial.execute(record))[0].gaps
+
+
+@pytest.mark.anyio
+async def test_auto_budget_boundary_and_replay(trial):
+    def count(_):
+        return 14
+
+    for budget, mode in [(42, "full"), (41, "search")]:
+        result = await trial.plan(settings(mode="auto", catalog_token_budget=budget), Spy(), count_tokens=count)
+        assert (result.plan.mode, result.plan.full_catalog_tokens) == (mode, 42)
+        assert not assess(result.plan, trial.profile, trial.registry).gaps
+    with pytest.raises(RuntimeFailure) as exc:
+        await trial.execute(result, count_tokens=lambda _: 15)
+    assert exc.value.code == "PLAN_CHANGED"
+    assert not (await trial.execute(result, count_tokens=count))[0].gaps
+    spy = Spy()
+    with pytest.raises(RuntimeFailure) as exc:
+        await trial.plan(settings(mode="full", catalog_token_budget=41), spy, count_tokens=count)
+    assert exc.value.code == "CATALOG_BUDGET" and len(spy.prompts) == 1
+
+
+@pytest.mark.anyio
+async def test_auto_respects_prompt_caps_even_with_large_budget(trial, monkeypatch):
+    original = trial.registry.operations()
+    extra = original[0].model_copy(update={"id": "extra.tool", "purpose": "a" * 32000})
+    monkeypatch.setattr(trial.registry, "operations", lambda: (*original, extra))
+    auto = await trial.plan(settings(mode="auto", catalog_token_budget=99999), Spy())
+    assert auto.plan.mode == "search" and auto.plan.full_catalog_tokens is None
+    with pytest.raises(RuntimeFailure) as exc:
+        await trial.plan(settings(mode="full", catalog_token_budget=99999), Spy())
+    assert exc.value.code == "CONTEXT_LIMIT"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("invalid", [0, -1, True, 1.2, None])
+async def test_invalid_counter_cannot_bypass_budget(trial, invalid):
+    with pytest.raises(RuntimeFailure) as exc:
+        await trial.plan(settings(mode="auto"), Spy(), count_tokens=lambda _: invalid)
+    assert exc.value.code == "TOKEN_COUNT_FAILED"
+
+
+def test_distinct_candidate_cap_and_contract_validation():
+    policy = settings(max_candidates=2, page_size=1, max_pages=3).search
+    with catalog_search(catalog(), policy) as search:
+        hits = candidates(search, policy, ("physical", "physical units", "inventory"))
+    assert [item.operation for item in hits] == ["stock.onhand", "stock.allocated"]
+    contracts = json.loads(SETTINGS.read_text())["results"]
+    contract = contracts[0]
+    for changes in [
+        dict(results=[contract, contract]),
+        dict(results=[dict(contract, enum=["A", "A"])]),
+        dict(results=[dict(contract, type="integer")]),
+        dict(results=[dict(contract, description=" ")]),
+        dict(catalog_token_budget=0),
+        dict(max_candidates=0),
+        dict(mode="unknown"),
+    ]:
+        with pytest.raises(ValidationError):
+            settings(**changes)
+    boolean = settings(results=[dict(contract, type="boolean", enum=[])]).results[0]
+    assert boolean.accepts(False) and not boolean.accepts(0)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fault", ["missing", "extra", "bool", "str", "code"])
+async def test_malformed_prediction_rejected_even_if_provider_ignores_schema(trial, fault):
+    def edit(turn, answer):
+        if "values" in answer:
+            values = answer["values"]
+            if fault == "missing":
+                del values["F0"]
+            if fault == "extra":
+                values["F3"] = 1
+            if fault == "bool":
+                values["F2"] = True
+            if fault == "str":
+                values["F1"] = "11"
+            if fault == "code":
+                values["F0"] = "expired"
+
+    with pytest.raises(RuntimeFailure) as exc:
+        await trial.plan(settings(mode="full"), Spy(edit))
+    assert exc.value.code == "INVALID_PREDICTIONS"
+
+
+@pytest.mark.anyio
+async def test_missing_contract_and_unknown_predictions_block_dispatch(trial):
+    def unknown(turn, answer):
+        if "values" in answer:
+            answer["values"]["F1"] = None
+
+    spy = Spy(unknown)
+    record = await trial.plan(settings(results=json.loads(SETTINGS.read_text())["results"][1:]), spy)
+    assert "F0" not in json.loads(spy.prompts[-1].data)["facts"]
+    coverage, cycle = await trial.execute(record)
+    assert cycle is None and {"MISSING_RESULT_CONTRACT", "UNKNOWN_EXPECTATION"} <= {g.reason for g in coverage.gaps}
+    assert not trial.store._db.path.exists()
+    spy = Spy()
+    record = await trial.plan(settings(mode="full", results=[]), spy)
+    assert len(spy.prompts) == 2 and not record.plan.predictions.values
+    assert (await trial.execute(record))[1] is None
+
+
+@pytest.mark.anyio
+async def test_result_contract_is_pinned_and_bad_observation_is_not_a_defect(trial):
+    record = await trial.plan(settings(), Spy())
+    changed = json.loads(SETTINGS.read_text())["results"]
+    changed[1]["description"] = "Free units in dozens"
+    with pytest.raises(RuntimeFailure) as exc:
+        await trial.execute(record, policy=settings(results=changed))
+    assert exc.value.code == "PLANNING_POLICY_CHANGED"
+
+    async def malformed(ticket):
+        sample = await read(ticket)
+        return sample.model_copy(update={"value": False}) if ticket.binding.operation == "stock.onhand" else sample
+
+    _, cycle = await trial.execute(record, reader=malformed)
+    report = cycle.snapshot()
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert "INVALID_RESULT_TYPE" in {g["reason"] for g in report["audit"]["gaps"]}

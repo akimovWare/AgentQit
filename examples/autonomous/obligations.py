@@ -101,23 +101,28 @@ class Script:
                     {
                         "source": "rule",
                         "behavior": behavior,
-                        "expected": value,
                         "queries": [query],
                         "category": category,
                     }
-                    for behavior, value, query, category in [
-                        ("Hold state", "EXPIRED", "reservation status", "mandatory"),
-                        ("Available units", 11, "available", "mandatory"),
-                        ("Physical count", 11, "inventory", "mandatory"),
-                        ("Try two simultaneous expirations", 11, "events", "exploratory"),
+                    for behavior, query, category in [
+                        ("Hold expires", "reservation status", "mandatory"),
+                        ("All units become available", "available", "mandatory"),
+                        ("Physical count is unchanged", "inventory", "mandatory"),
+                        ("Try two simultaneous expirations", "events", "exploratory"),
                     ]
                 ],
             }
+        data = json.loads(prompt.data)
+        if "context" in data:
+            predictions = {"F0": "EXPIRED", "F1": 11, "F2": 11}
+            return {"values": {key: predictions.get(key) for key in data["facts"]}}
         choices = {}
-        for fact, item in json.loads(prompt.data).items():
+        shared = data.get("candidates")
+        for fact, item in data.get("facts", data).items():
             wanted = {"F0": "stock.status", "F1": "stock.free", "F2": "stock.onhand"}.get(fact)
-            key = next((k for k, v in item["candidates"].items() if v["operation"] == wanted), "NONE")
-            choices[fact] = {"key": key, "refinement": "physical" if key == "NONE" else None}
+            tools = shared if shared is not None else item["candidates"]
+            key = next((k for k, v in tools.items() if v["operation"] == wanted), "NONE")
+            choices[fact] = {"key": key, "refinement": "physical" if key == "NONE" and shared is None else None}
         return {"choices": choices}
 
     async def complete(self, prompt: Prompt) -> Completion:
@@ -159,6 +164,9 @@ async def run(settings: Path, state: Path, request_id: str) -> dict:
     )
     return {
         "coverage": coverage.model_dump(mode="json"),
+        "mode": record.plan.mode,
+        "full_catalog_tokens": record.plan.full_catalog_tokens,
+        "predictions": record.plan.predictions.values,
         "selections": record.plan.model_dump(mode="json")["selections"],
         "report": cycle.snapshot() if cycle else None,
     }

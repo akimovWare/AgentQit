@@ -8,6 +8,9 @@ from qa_autonomous.sdk.messages import Count, Message, Operation, Positive
 
 
 class SearchPolicy(Message):
+    mode: Literal["full", "search", "auto"]
+    catalog_token_budget: Positive
+    max_candidates: Positive
     backend: Literal["registry", "fts5"]
     page_size: Annotated[int, Field(ge=1, le=100)]
     max_pages: Positive
@@ -37,6 +40,8 @@ def candidates(search: Search, policy: SearchPolicy, terms: tuple[str, ...]) -> 
             hits = search.page(query, offset=page * policy.page_size, limit=policy.page_size)
             for hit in hits:
                 found.setdefault(hit.operation, hit)
+                if len(found) == policy.max_candidates:
+                    return tuple(found.values())
             if len(hits) < policy.page_size:
                 break
     return tuple(found.values())

@@ -8,7 +8,7 @@ from pydantic import Field, ValidationError, model_validator
 from qa_autonomous.core.discovery import SearchPolicy
 from qa_autonomous.feature.advice import Limits
 from qa_autonomous.feature.cycle_state import Profile, Request
-from qa_autonomous.feature.runner import Signal
+from qa_autonomous.feature.results import Predictions, ResultContract
 from qa_autonomous.sdk.design import Feature, Fingerprint, Gap
 from qa_autonomous.sdk.messages import Id, Message, Operation, Text, UniqueJSON, canonical, digest, rejected
 from qa_runtime.registry import OperationRegistry
@@ -25,12 +25,19 @@ class ProjectPolicy(UniqueJSON, Message):
     max_reviews: Annotated[int, Field(ge=1, le=20)]
     seconds: Annotated[int, Field(ge=1, le=86400)]
     require_regression: bool
+    results: tuple[ResultContract, ...]
 
     @model_validator(mode="after")
     def explicit(self) -> Self:
         if self.model.model_fields_set != set(Limits.model_fields):
             raise ValueError("Specify every model budget in the project policy")
+        if len(self.results) != len(self.contracts):
+            raise ValueError("An operation can have only one result contract")
         return self
+
+    @property
+    def contracts(self) -> dict[str, ResultContract]:
+        return {item.operation: item for item in self.results}
 
     @classmethod
     def load(cls, path: Path) -> Self:
@@ -59,7 +66,6 @@ class Obligation(Message):
     source: Id
     behavior: Text
     category: Literal["mandatory", "regression", "exploratory"]
-    expected: Signal
     queries: tuple[Term, ...]
 
     def required(self, policy: ProjectPolicy) -> bool:
@@ -94,6 +100,9 @@ class Plan(UniqueJSON, Message):
     policy: ProjectPolicy
     feature_ref: Fingerprint
     draft: Draft
+    mode: Literal["full", "search"]
+    full_catalog_tokens: int | None
+    predictions: Predictions
     selections: tuple[Selection, ...]
 
     def selected(self) -> dict[int, str]:
@@ -131,6 +140,10 @@ def assess(plan: Plan, profile: Profile, registry: OperationRegistry) -> Coverag
             raise rejected("UNSUPPORTED_OBLIGATION")
         approved[key] = (goal, check)
     selected = plan.selected()
+    contracts = plan.policy.contracts
+    values = plan.predictions.values
+    if set(values) != {f"F{i}" for i, op in selected.items() if op in contracts}:
+        raise rejected("INVALID_PREDICTIONS")
     gaps = []
     advisory = []
     covered = []
@@ -153,7 +166,13 @@ def assess(plan: Plan, profile: Profile, registry: OperationRegistry) -> Coverag
             or digest(registry.describe(op)) != check.binding.definition_sha256
         ):
             gaps.append(Gap(ref=ref, reason="STALE_BINDING"))
-        elif canonical(fact.expected) != canonical(check.expected):
+        elif op not in contracts:
+            gaps.append(Gap(ref=ref, reason="MISSING_RESULT_CONTRACT"))
+        elif values[f"F{i}"] is None:
+            gaps.append(Gap(ref=ref, reason="UNKNOWN_EXPECTATION"))
+        elif not contracts[op].accepts(values[f"F{i}"]):
+            gaps.append(Gap(ref=ref, reason="RESULT_TYPE_CONFLICT"))
+        elif canonical(values[f"F{i}"]) != canonical(check.expected):
             gaps.append(Gap(ref=ref, reason="EXPECTATION_CONFLICT"))
         elif goal.name in covered:
             gaps.append(Gap(ref=ref, reason="DUPLICATE_COVERAGE"))

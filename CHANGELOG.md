@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Try [per-fact planning](docs/obligation-planning.md) with explicit project
-  budgets, registry or SQLite search, and independent coverage checks
+  budgets. Share a small catalog once or search with the registry or SQLite.
+  Predict typed results after selection and verify coverage independently
   before the prepared QA cycle.
 
 - Let a [QA supervisor](docs/supervised-cycle.md) choose direct observations
