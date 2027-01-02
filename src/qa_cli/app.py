@@ -17,6 +17,7 @@ from qa_cli.parsing import StructuredTyperGroup
 from qa_cli.product_commands import product_app
 from qa_cli.registry_commands import registry_app
 from qa_cli.run_commands import run_app
+from qa_cli.work_commands import work_app
 from qa_cli.workspace_commands import workspace_app
 from qa_runtime.version import VERSION
 
@@ -32,6 +33,7 @@ app.add_typer(config_app, name="config")
 app.add_typer(product_app, name="product")
 app.add_typer(run_app, name="run")
 app.add_typer(auto_app, name="auto")
+app.add_typer(work_app, name="work")
 app.add_typer(auth_app, name="auth")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(browser_app, name="browser")

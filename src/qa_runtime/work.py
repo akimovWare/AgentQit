@@ -88,15 +88,97 @@ class Progress(Edit):
     results: tuple[Result, ...]
 
 
+type Units = Annotated[int, Field(ge=0, le=2**63 - 1)]
+type Seconds = Annotated[int, Field(ge=1, le=2**31 - 1)]
+
+
+class Budget(Record):
+    """A project supplies every limit. No cross-unit conversion or model-dependent weights."""
+
+    calls: Units
+    tokens: Units
+    reads: Units
+
+    def subtract(self, cost: "Budget") -> "Budget":
+        left = {k: v - getattr(cost, k) for k, v in self.model_dump().items()}
+        if min(left.values()) < 0:
+            raise blocked("INSUFFICIENT_BUDGET")
+        return Budget(**left)
+
+
+class EnableWorkers(Edit):
+    execution: Id
+    limit: Budget
+
+
+class Claim(Edit):
+    worker: Id
+    seconds: Seconds
+    reserve: Budget
+    item: Id | None = None
+
+
+class Fence(Record):
+    item: Id
+    worker: Id
+    generation: Version
+    attempt: Id
+
+
+class Grant(Record):
+    fence: Fence
+    until: Units
+    reserve: Budget
+
+
+class Assignment(Grant):
+    phase: Literal["reserved", "sent", "unknown"]
+
+
+class WorkerCommand(Record):
+    command_id: Id
+    fence: Fence
+
+
+class Dispatch(WorkerCommand):
+    """Only a fresh dispatch may cross the I/O boundary."""
+
+    context_hash: Hash | None = None
+
+
+class Renew(WorkerCommand):
+    seconds: Seconds
+
+
+class Revoke(WorkerCommand):
+    """Revoke one grant. The host checks worker permissions separately."""
+
+
+class Complete(WorkerCommand):
+    used: Budget
+    fact: Hash
+
+
+class Reconcile(WorkerCommand):
+    """Trusted host only, after consulting the external journal."""
+
+    used: Budget
+    evidence: Hash
+    fact: Hash | None = None
+
+
 class Receipt(Record):
     sequence: Version
     version: int = Field(ge=0)
     kind: Id
     command_id: Id
     item: Id | None = None
+    grant: Grant | None = None
 
 
 class WorkState(Record):
+    available: Budget | None = None
+    assignments: tuple[Assignment, ...] = ()
     submission: Submission
     attempt: Id
     status: Literal["planning", "declined", "planned"]
@@ -119,6 +201,9 @@ class WorkState(Record):
         done = {r.card for r in self.results}
         if item in done:
             return "done"
+        for assignment in self.assignments:
+            if assignment.fence.item == item:
+                return assignment.phase
         return "ready" if done.issuperset(card.depends_on) else "waiting"
 
 
@@ -142,7 +227,10 @@ def validate_plan(state: WorkState, cards: tuple[Card, ...], *, finding: Card | 
         raise blocked("CYCLIC_PLAN") from None
     # Only an explicit finding can introduce an origin. Keep resolved and derived items stable.
     done = {r.card for r in state.results}
+    protected = {a.fence.item for a in state.assignments}
     for previous in state.cards:
+        if previous.id in protected and nodes.get(previous.id) != previous:
+            raise blocked("ASSIGNED_CARD")
         if (previous.origin or previous.id in done) and nodes.get(previous.id) != previous:
             raise blocked("PROTECTED_CARD")
     if [c for c in cards if c.origin and c not in state.cards] != ([finding] if finding else []):

@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import sqlite3
+import time
 from collections.abc import Callable
 from contextlib import closing
 from hashlib import sha256
@@ -12,17 +13,26 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from qa_runtime.adapters import workers
 from qa_runtime.work import (
     Card,
+    Claim,
+    Complete,
     Decision,
+    Dispatch,
+    EnableWorkers,
     Finding,
+    Grant,
     Key,
     Progress,
     Receipt,
+    Reconcile,
     Record,
+    Renew,
     Requirement,
     Result,
     Revision,
+    Revoke,
     Submission,
     WorkState,
     blocked,
@@ -73,6 +83,9 @@ CREATE TABLE results(task INTEGER REFERENCES tasks, name TEXT, fact TEXT, PRIMAR
 PRAGMA application_id=1095849777;
 PRAGMA user_version=1;
 """
+
+
+type Command = Decision | Revision | Finding | Progress | EnableWorkers | Claim | Complete | Renew | Revoke | Reconcile
 
 
 def _fingerprint(command: Record) -> str:
@@ -138,7 +151,10 @@ def _state(db, key):
         Result(card=k, fact=f)
         for k, f in db.execute("SELECT name,fact FROM results WHERE task=? ORDER BY rowid", (task,))
     )
+    available, assignments = workers.balances(db, task)
     return WorkState(
+        available=available,
+        assignments=assignments,
         submission=submission,
         attempt=attempt,
         status=status,
@@ -169,20 +185,25 @@ def _save_plan(db, task, state, cards, reason, finding=None):
 
 def _receipt(r):
     return Receipt(
-        sequence=r["sequence"], version=r["version"], kind=r["kind"], command_id=r["command_id"], item=r["item"]
+        grant=Grant.model_validate_json(r["grant_data"]) if r["grant_data"] else None,
+        sequence=r["sequence"],
+        version=r["version"],
+        kind=r["kind"],
+        command_id=r["command_id"],
+        item=r["item"],
     )
 
 
-def _event(db, task, command_id, kind, item=None):
+def _event(db, task, command_id, kind, item=None, grant=None):
     row = db.execute(
-        """INSERT INTO events(task,version,command_id,kind,item)
-                     SELECT id,version,?,?,? FROM tasks WHERE id=? RETURNING *""",
-        (command_id, kind, item, task),
+        """INSERT INTO events(task,version,command_id,kind,item,anchor,grant_data)
+                     SELECT id,version,?,?,?,?,? FROM tasks WHERE id=? RETURNING *""",
+        (command_id, kind, item, uuid4().hex, grant.model_dump_json() if grant else None, task),
     ).fetchone()
     return _receipt(row)
 
 
-def _apply(db, task, key, command, command_id):
+def _apply(db, task, key, command, command_id, now):
     state = _state(db, key)
     if isinstance(command, Decision):
         if state.status != "planning" or (command.reason is None) != bool(command.cards):
@@ -199,6 +220,8 @@ def _apply(db, task, key, command, command_id):
 
     if state.status != "planned":
         raise blocked("PLAN_NOT_FOUND")
+    if isinstance(command, (EnableWorkers, Claim, Renew, Dispatch, Revoke, Complete, Reconcile)):
+        return workers.transition(db, task, state, command, now, _event)
     if isinstance(command, Finding):
         if Result(card=command.parent, fact=command.fact) not in state.results:
             raise blocked("UNVERIFIED_ORIGIN")
@@ -226,6 +249,8 @@ def _apply(db, task, key, command, command_id):
     if isinstance(command, Revision):
         _save_plan(db, task, state, command.cards, command.reason)
         return _event(db, task, command_id, "revised")
+    if state.available is not None:
+        raise blocked("WORKER_FENCE_REQUIRED")
     if state.execution and command.execution != state.execution:
         raise blocked("EXECUTION_CONFLICT")
     for result in command.results:
@@ -263,7 +288,7 @@ def _begin(db, entry):
     return _state(db, key), True
 
 
-def _command(db, key, command):
+def _command(db, key, command, clock):
     command_id = "decide" if isinstance(command, Decision) else command.command_id
     if not isinstance(command, Decision) and command_id in {"submit", "decide"}:
         raise blocked("RESERVED_COMMAND")
@@ -277,17 +302,21 @@ def _command(db, key, command):
     if old:
         if old["input_hash"] != stamp:
             raise blocked("COMMAND_CONFLICT")
-        return _receipt(old)
-    receipt = _apply(db, task, key, command, command_id)
+        return _receipt(old), False
+    now = int(clock())
+    if isinstance(command, (Claim, Reconcile)):
+        workers.expire(db, task, now, _event)
+    receipt = _apply(db, task, key, command, command_id, now)
     _remember(db, task, command_id, stamp, receipt)
-    return receipt
+    return receipt, True
 
 
 class SQLiteWork:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, clock: Callable[[], float] = time.time):
+        self.clock = clock
         self.path = path.expanduser()
 
-    def _transaction[T](self, action: Callable[..., T], *args, create=False, write=False) -> T:
+    def _transaction[T](self, action: Callable[..., T], *args, create=False, write=False, upgrade=False) -> T:
         try:
             if create:
                 self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -297,7 +326,7 @@ class SQLiteWork:
             info = self.path.stat()
             if info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise blocked("PRIVATE_STORE_REQUIRED")
-            uri = self.path.resolve().as_uri() + "?mode=rw"
+            uri = self.path.resolve().as_uri() + ("?mode=rw" if create or write else "?mode=ro")
             with closing(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=10)) as db:
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA foreign_keys=ON")
@@ -308,11 +337,19 @@ class SQLiteWork:
                     db.execute("PRAGMA user_version").fetchone()[0],
                 )
                 if create and schema == (0, 0) and not db.execute("SELECT 1 FROM sqlite_schema").fetchone():
-                    for statement in _SCHEMA.split(";"):
-                        if statement.strip():
-                            db.execute(statement)
-                elif schema != (1095849777, 1):
+                    scripts = _SCHEMA + workers.UPGRADE
+                elif schema == (1095849777, 1):
+                    if not upgrade:
+                        raise blocked("WORK_UPGRADE_REQUIRED")
+                    scripts = workers.UPGRADE
+                elif schema == (1095849777, 2):
+                    scripts = ""
+                else:
                     raise blocked("UNSUPPORTED_WORK_STORE")
+                for statement in scripts.split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+
                 result = action(db, *args)
                 db.commit()
                 return result
@@ -325,8 +362,28 @@ class SQLiteWork:
         """Only the transaction inserting the attempt may dispatch a planner."""
         return await asyncio.to_thread(self._transaction, _begin, entry, create=True)
 
-    async def apply(self, key: Key, command: Decision | Revision | Finding | Progress) -> Receipt:
-        return await asyncio.to_thread(self._transaction, _command, key, command, write=True)
+    async def upgrade(self) -> None:
+        """Explicitly upgrade a stopped private v1 ledger, leaving the cycle store alone."""
+        await asyncio.to_thread(self._transaction, lambda db: None, write=True, upgrade=True)
+
+    async def apply(self, key: Key, command: Command) -> Receipt:
+        if isinstance(command, Dispatch):
+            raise blocked("USE_DISPATCH")
+        receipt, _ = await asyncio.to_thread(self._transaction, _command, key, command, self.clock, write=True)
+        return receipt
+
+    async def dispatch(self, key: Key, command: Dispatch) -> bool:
+        """Only a new transition may issue an external call. A replay always returns False."""
+        if not isinstance(command, Dispatch):
+            raise blocked("INVALID_DISPATCH")
+        _, fresh = await asyncio.to_thread(self._transaction, _command, key, command, self.clock, write=True)
+        return fresh
+
+    async def expire(self, key: Key) -> None:
+        def sweep(db):
+            workers.expire(db, _task(db, key)["id"], int(self.clock()), _event)
+
+        await asyncio.to_thread(self._transaction, sweep, write=True)
 
     async def get(self, key: Key) -> WorkState:
         return await asyncio.to_thread(self._transaction, _state, key)
