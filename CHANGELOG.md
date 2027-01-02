@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Try [per-fact planning](docs/obligation-planning.md) with explicit project
+  budgets. Share a small catalog once or search with the registry or SQLite.
+  Predict typed results after selection and verify coverage independently
+  before the prepared QA cycle.
+
 - Let a [QA supervisor](docs/supervised-cycle.md) choose direct observations
   or tables and prioritize pending checks. Record and replay decisions and
   run the two-domain offline exercise. Codex CLI integration is opt-in.

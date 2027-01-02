@@ -1,0 +1,35 @@
+{
+  "schema": "qa.planning/v1",
+  "project": "warehouse",
+  "search": {
+    "mode": "search",
+    "catalog_token_budget": 4000,
+    "max_candidates": 6,
+    "backend": "registry",
+    "page_size": 2,
+    "max_pages": 1,
+    "max_queries": 3,
+    "max_replans": 1
+  },
+  "model": {
+    "max_calls": 4,
+    "max_tokens": 48000,
+    "timeout": 60
+  },
+  "max_reads": 12,
+  "max_reviews": 2,
+  "seconds": 120,
+  "require_regression": false,
+  "results": [
+    {
+      "operation": "stock.status",
+      "type": "string",
+      "description": "Current reservation status",
+      "enum": ["ACTIVE", "EXPIRED", "CONSUMED"]
+    },
+    {"operation": "stock.free", "type": "integer", "description": "Available units"},
+    {"operation": "stock.onhand", "type": "integer", "description": "Physical units"},
+    {"operation": "stock.events", "type": "integer", "description": "Published event count"},
+    {"operation": "stock.allocated", "type": "integer", "description": "Units assigned to orders"}
+  ]
+}

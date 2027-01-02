@@ -17,6 +17,9 @@ For a resumable feature check with a local reviewer, run the
 The [supervised cycle](supervised-cycle.md) adds optional provider decisions,
 recording and replay to prepared feature checks.
 
+[Per-fact planning](obligation-planning.md) adds project-selected search,
+required and advisory checks and a local warehouse example.
+
 ## Try it offline
 
 Run these commands in a private directory. Use the ID inside `result.run_id`

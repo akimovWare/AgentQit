@@ -13,7 +13,7 @@ from qa_autonomous.feature.agent import FeatureAgent, Prepared
 from qa_autonomous.feature.audit_inputs import from_feature
 from qa_autonomous.feature.cycle_state import Cycle
 from qa_autonomous.feature.workflow import Workflow
-from qa_autonomous.sdk.completion import Completion, Prompt, Provider
+from qa_autonomous.sdk.completion import Completion, Prompt, Provider, output_schema
 from qa_autonomous.sdk.messages import canonical, digest, rejected
 from qa_autonomous.sdk.stages import Proposal
 from qa_runtime.errors import RuntimeFailure
@@ -36,22 +36,6 @@ NEXT_INSTRUCTIONS = (
 )
 
 
-def _schema() -> str:
-    # Keep the wire schema within the structured-output subset. Validate all bounds again locally.
-    def clean(item):
-        if isinstance(item, list):
-            return [clean(v) for v in item]
-        if isinstance(item, dict):
-            return {
-                k: clean(v)
-                for k, v in item.items()
-                if k not in {"title", "pattern", "minLength", "maxLength", "maxItems", "minItems"}
-            }
-        return item
-
-    return canonical(clean(Advice.model_json_schema())).decode()
-
-
 @dataclass(frozen=True)
 class Supervisor:
     task: str
@@ -66,7 +50,7 @@ class Supervisor:
             task=self.redactor.redact_text(self.task),
             pin=self.provider.pin,
             limits=self.limits,
-            policy=digest([INSTRUCTIONS, NEXT_INSTRUCTIONS, _schema()]),
+            policy=digest([INSTRUCTIONS, NEXT_INSTRUCTIONS, output_schema(Advice)]),
         )
 
     def prompt(self, run: Cycle, task: Prepared | None, now: str) -> Prompt:
@@ -118,7 +102,7 @@ class Supervisor:
             turn=len(run.session.calls) + 1,
             instructions=INSTRUCTIONS if task is None else NEXT_INSTRUCTIONS,
             data=canonical(self.redactor.redact(data)).decode(),
-            output_schema=_schema(),
+            output_schema=output_schema(Advice),
         )
 
     async def restore(self, run: Cycle, agent: FeatureAgent) -> Prepared:

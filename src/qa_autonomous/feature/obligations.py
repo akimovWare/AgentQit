@@ -1,0 +1,192 @@
+"""Separate model proposals from the project's independent acceptance criteria."""
+
+from pathlib import Path
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, ValidationError, model_validator
+
+from qa_autonomous.core.discovery import SearchPolicy
+from qa_autonomous.feature.advice import Limits
+from qa_autonomous.feature.cycle_state import Profile, Request
+from qa_autonomous.feature.results import Predictions, ResultContract
+from qa_autonomous.sdk.design import Feature, Fingerprint, Gap
+from qa_autonomous.sdk.messages import Id, Message, Operation, Text, UniqueJSON, canonical, digest, rejected
+from qa_runtime.registry import OperationRegistry
+
+
+class ProjectPolicy(UniqueJSON, Message):
+    """Explicit, per-project settings. Existing supervised cycles retain their own defaults."""
+
+    schema_id: Literal["qa.planning/v1"] = Field(alias="schema")
+    project: Id
+    search: SearchPolicy
+    model: Limits
+    max_reads: Annotated[int, Field(ge=1, le=200)]
+    max_reviews: Annotated[int, Field(ge=1, le=20)]
+    seconds: Annotated[int, Field(ge=1, le=86400)]
+    require_regression: bool
+    results: tuple[ResultContract, ...]
+
+    @model_validator(mode="after")
+    def explicit(self) -> Self:
+        if self.model.model_fields_set != set(Limits.model_fields):
+            raise ValueError("Specify every model budget in the project policy")
+        if len(self.results) != len(self.contracts):
+            raise ValueError("An operation can have only one result contract")
+        return self
+
+    @property
+    def contracts(self) -> dict[str, ResultContract]:
+        return {item.operation: item for item in self.results}
+
+    @classmethod
+    def load(cls, path: Path) -> Self:
+        try:
+            return cls.model_validate_json(path.read_bytes())
+        except (OSError, ValidationError):
+            raise rejected("INVALID_PLANNING_POLICY") from None
+
+    def request(self, goal: str, request_id: str, planning_ref: str) -> Request:
+        return Request(
+            schema="qa.cycle/v1",
+            project=self.project,
+            goal=goal,
+            request_id=request_id,
+            planning_ref=planning_ref,
+            max_reads=self.max_reads,
+            max_reviews=self.max_reviews,
+            seconds=self.seconds,
+        )
+
+
+type Term = Annotated[str, Field(min_length=1, max_length=256)]
+
+
+class Obligation(Message):
+    source: Id
+    behavior: Text
+    category: Literal["mandatory", "regression", "exploratory"]
+    queries: tuple[Term, ...]
+
+    def required(self, policy: ProjectPolicy) -> bool:
+        return self.category == "mandatory" or (self.category == "regression" and policy.require_regression)
+
+
+class Draft(UniqueJSON, Message):
+    changes: tuple[Id, ...]
+    facts: Annotated[tuple[Obligation, ...], Field(min_length=1)]
+
+    def validate_sources(self, feature: Feature) -> None:
+        rules = {s.ref for s in feature.sources if s.kind in {"requirement", "contract"} and not s.unavailable}
+        changes = {s.ref for s in feature.sources if s.kind == "change" and not s.unavailable}
+        if not set(self.changes) <= changes or any(f.source not in rules or not f.behavior.strip() for f in self.facts):
+            raise rejected("UNGROUNDED_ANALYSIS")
+
+
+class Selection(Message):
+    fact: int = Field(ge=0)
+    candidates: tuple[Operation, ...]
+    operation: Operation | None
+    refinement: Term | None
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> Self:
+        if self.operation is not None and (self.operation not in self.candidates or self.refinement is not None):
+            raise ValueError("Choose one offered ID or request another search")
+        return self
+
+
+class Plan(UniqueJSON, Message):
+    policy: ProjectPolicy
+    feature_ref: Fingerprint
+    draft: Draft
+    mode: Literal["full", "search"]
+    full_catalog_tokens: int | None
+    predictions: Predictions
+    selections: tuple[Selection, ...]
+
+    def selected(self) -> dict[int, str]:
+        selected = {}
+        for item in self.selections:
+            if item.fact >= len(self.draft.facts) or item.fact in selected:
+                raise rejected("INVALID_SELECTION")
+            if item.operation is not None:
+                selected[item.fact] = item.operation
+        return selected
+
+
+class Coverage(Message):
+    """A planning gap is never evidence for a product failure."""
+
+    covered: tuple[Id, ...]
+    gaps: tuple[Gap, ...]
+    advisory: tuple[Obligation, ...]
+
+
+def assess(plan: Plan, profile: Profile, registry: OperationRegistry) -> Coverage:
+    """Cross-check against host pins *after* discovery. Never feed these answers to the planner."""
+    feature = profile.feature
+    if plan.feature_ref != feature.ref or profile.project != plan.policy.project:
+        raise rejected("SOURCE_MOVED")
+    plan.draft.validate_sources(feature)
+    if feature.incomplete or any(s.unavailable or not s.excerpt.strip() for s in feature.sources):
+        raise rejected("INCOMPLETE_SOURCES")
+    # Each prepared observation must be unambiguous without inspecting the predicted value.
+    approved = {}
+    for goal in feature.objectives:
+        check = profile.check(goal.capability)
+        key = (goal.source, check.binding.operation)
+        if goal.factors or key in approved:
+            raise rejected("UNSUPPORTED_OBLIGATION")
+        approved[key] = (goal, check)
+    selected = plan.selected()
+    contracts = plan.policy.contracts
+    values = plan.predictions.values
+    if set(values) != {f"F{i}" for i, op in selected.items() if op in contracts}:
+        raise rejected("INVALID_PREDICTIONS")
+    gaps = []
+    advisory = []
+    covered = []
+    for i, fact in enumerate(plan.draft.facts):
+        if not fact.required(plan.policy):
+            advisory.append(fact)
+            continue
+        op = selected.get(i)
+        ref = f"fact-{i}"
+        if op is None:
+            gaps.append(Gap(ref=ref, reason="NO_SELECTION"))
+            continue
+        if (fact.source, op) not in approved:
+            gaps.append(Gap(ref=ref, reason="UNAPPROVED_OBSERVATION"))
+            continue
+        goal, check = approved[fact.source, op]
+        if (
+            op not in registry.ids()
+            or registry.get(op).mutating
+            or digest(registry.describe(op)) != check.binding.definition_sha256
+        ):
+            gaps.append(Gap(ref=ref, reason="STALE_BINDING"))
+        elif op not in contracts:
+            gaps.append(Gap(ref=ref, reason="MISSING_RESULT_CONTRACT"))
+        elif values[f"F{i}"] is None:
+            gaps.append(Gap(ref=ref, reason="UNKNOWN_EXPECTATION"))
+        elif not contracts[op].accepts(values[f"F{i}"]):
+            gaps.append(Gap(ref=ref, reason="RESULT_TYPE_CONFLICT"))
+        elif canonical(values[f"F{i}"]) != canonical(check.expected):
+            gaps.append(Gap(ref=ref, reason="EXPECTATION_CONFLICT"))
+        elif goal.name in covered:
+            gaps.append(Gap(ref=ref, reason="DUPLICATE_COVERAGE"))
+        else:
+            covered.append(goal.name)
+
+    # The project floor survives a model omission, reclassification or extra proposal.
+    for obj in feature.objectives:
+        if obj.name not in covered:
+            gaps.append(Gap(ref=obj.name, reason="MISSING_OBLIGATION"))
+    covered_refs = {obj.source for obj in feature.objectives if obj.name in covered}
+    for source in feature.sources:
+        if source.kind == "requirement" and source.ref not in covered_refs:
+            gaps.append(Gap(ref=source.ref, reason="UNCOVERED_REQUIREMENT"))
+        if source.kind == "change" and source.ref not in plan.draft.changes:
+            gaps.append(Gap(ref=source.ref, reason="UNEXAMINED_CHANGE"))
+    return Coverage(covered=tuple(covered), gaps=tuple(gaps), advisory=tuple(advisory))
