@@ -209,6 +209,16 @@
       "--output",
       "--help"
     ],
+    "qa workspace onboard": [
+      "--source",
+      "--directory",
+      "--name",
+      "--operation",
+      "--contract-root",
+      "--base-path",
+      "--output",
+      "--help"
+    ],
     "qa workspace list": [
       "--workspace",
       "--query",

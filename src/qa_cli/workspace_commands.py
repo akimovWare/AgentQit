@@ -18,6 +18,7 @@ from qa_runtime.application import WorkspaceApplication, failure_result, local_r
 from qa_runtime.contracts import ExitCode
 from qa_runtime.errors import RuntimeFailure
 from qa_runtime.execution import close_with_warning
+from qa_runtime.project_onboarding import onboard_project
 from qa_runtime.workspace import Workspace, WorkspaceManifest
 
 workspace_app = typer.Typer(help="Use local catalogs without installing a product package.", cls=StructuredTyperGroup)
@@ -88,6 +89,34 @@ def initialize(
         result = local_result("workspace init", {"directory": str(directory), "name": name})
     except Exception as error:
         result = failure_result("workspace init", error, started_at, started)
+    finish_command(result, output)
+
+
+@workspace_app.command("onboard")
+def onboard(
+    source: Annotated[Path, typer.Option("--source", help="Local OpenAPI file or project directory.")],
+    directory: Annotated[Path, typer.Option("--directory", help="New workspace directory.")],
+    name: Annotated[str, typer.Option("--name", help="Workspace and service identifier.")],
+    operation: Annotated[
+        list[str] | None, typer.Option("--operation", help="Limit to a GET operation ID. Repeatable.")
+    ] = None,
+    contract_root: Annotated[
+        Path | None, typer.Option("--contract-root", help="Allow local file references inside this directory.")
+    ] = None,
+    base_path: Annotated[
+        str | None, typer.Option("--base-path", help="Reviewed API path prefix, or / for the root.")
+    ] = None,
+    output: OutputOption = "json",
+) -> None:
+    """Create an offline GET-only workspace and review report from OpenAPI."""
+    started_at, started = datetime.now(UTC), time.monotonic()
+    try:
+        data = onboard_project(
+            source, directory, name, operations=operation or (), contract_root=contract_root, base_path=base_path
+        )
+        result = local_result("workspace onboard", data)
+    except Exception as error:
+        result = failure_result("workspace onboard", error, started_at, started)
     finish_command(result, output)
 
 

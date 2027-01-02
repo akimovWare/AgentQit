@@ -192,8 +192,9 @@ Available after configuring the workspace and access:
 | S3 | List buckets/objects, inspect, upload, copy, and delete objects |
 | Kubernetes | Inspect deployments, list pods, and read deployment logs |
 
-Discover operations, inspect schemas, and validate plans offline. Import local
-OpenAPI contracts into read-only operation drafts for review. Built-in HTTP auth
+Discover operations, inspect schemas, and validate plans offline.
+[Create a workspace from local OpenAPI](docs/project-onboarding.md) with
+`qa workspace onboard` or export separate drafts for review. Built-in HTTP auth
 supports Bearer and API-key headers; plugins can supply custom composition.
 
 See [CLI and MCP](docs/interface-comparison.md) for the fixed toolset and payload

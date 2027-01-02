@@ -17,7 +17,7 @@ The setup agent should:
 
 1. Inspect the installed `qa` version and schemas, the target repository's agent
    instructions, and any existing workspace. Reuse an initialized workspace;
-   `qa workspace init` requires a new directory.
+   [OpenAPI onboarding](project-onboarding.md) and `qa workspace init` require new directories.
 2. Ask for missing inputs from the table below: the first useful check, expected
    behavior, canonical contracts/source locations, and QA endpoints. Ask which
    agent host/interface to configure and which credential provider/references to use.
@@ -68,9 +68,10 @@ references. Read the target repository AGENTS.md and the linked workspace/browse
 Check qa --version, qa workspace schema, and qa registry schema --output json.
 Inspect the supplied contracts/sources and report gaps.
 Start with a local workspace for ordinary operations and standard auth. Reuse an
-initialized workspace, or use `qa workspace init` for a new directory. Create
-typed declarations from canonical sources. Import
-local OpenAPI into a separate draft directory and explain skipped operations.
+initialized workspace. For a new workspace with a local OpenAPI contract, use
+`qa workspace onboard --source PROJECT --directory DESTINATION --name SERVICE`.
+Review the output and explain skipped operations. Otherwise start with
+`qa workspace init` and create typed declarations from canonical sources.
 Use `qa product init` when the integration needs custom composition or packaging.
 
 Implement one read capability first. Add exact inputs/resource bindings, source

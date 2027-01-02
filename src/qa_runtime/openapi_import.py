@@ -6,7 +6,9 @@ import hashlib
 import json
 import re
 from collections import Counter
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from math import ceil, floor
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -202,7 +204,8 @@ def _parameter(resolver: _LocalResolver, value: Any) -> tuple[str, dict[str, Any
         raise _Unsupported(f"unsupported input schema constraints: {', '.join(unsupported)}")
     if schema.get("type") not in {"string", "integer", "number"} or schema.get("nullable"):
         raise _Unsupported("only non-nullable string/integer/number parameters are supported")
-    if schema.get("format") not in {None, "uuid", "date", "date-time"}:
+    int32 = schema["type"] == "integer" and schema.get("format") == "int32"
+    if not int32 and schema.get("format") not in {None, "uuid", "date", "date-time"}:
         raise _Unsupported("unsupported parameter format")
     result = {
         "location": location,
@@ -237,6 +240,17 @@ def _parameter(resolver: _LocalResolver, value: Any) -> tuple[str, dict[str, Any
             effective = Decimal(str(getattr(validated, bound_name)))
             if not original.is_finite() or original != effective:
                 raise _Unsupported("numeric bound loses precision in the runtime; author manually")
+    if int32:
+        # The v1 catalog stores bounds as floats. Every signed 32-bit integer is
+        # exact there. Intersect with the declared range after checking precision.
+        lower = result.get("minimum", -(2**31))
+        upper = result.get("maximum", 2**31 - 1)
+        minimum = floor(lower) + 1 if result.pop("exclusiveMinimum", False) else ceil(lower)
+        maximum = ceil(upper) - 1 if result.pop("exclusiveMaximum", False) else floor(upper)
+        result["minimum"] = max(minimum, -(2**31))
+        result["maximum"] = min(maximum, 2**31 - 1)
+        if result["minimum"] > result["maximum"]:
+            raise _Unsupported("int32 bounds admit no integer")
     if (
         location == "header"
         and name.lower() == "traceparent"
@@ -348,10 +362,33 @@ def _profile(document: dict[str, Any], service: str, operations: list[dict[str, 
     return {"environment": "unconfigured", "services": {service: {"baseUrl": url}}}, "draft; verify QA endpoint and TLS"
 
 
-def import_openapi(
-    source: Path, destination: Path, service: str, *, contract_root: Path | None = None
-) -> dict[str, Any]:
-    """Write local drafts and a complete skipped-operation report into a new directory."""
+@dataclass(frozen=True)
+class OpenApiDraft:
+    """Local authoring data, with the original response declarations kept out of executable catalogs."""
+
+    document: dict[str, Any]
+    sources: dict[Path, str]
+    operations: list[OperationDefinition]
+    imported: list[dict[str, Any]]
+    skipped: list[dict[str, str]]
+    responses: dict[str, dict]
+
+
+def compile_draft(registry: OperationRegistry, profile: Profile) -> None:
+    """Check HTTP declarations with an inert transport."""
+    CatalogCompiler().compile(registry, profile, HandlerRegistry([HttpOperationHandler(_NoIO())]))
+
+
+def registry_yaml(operations: list[OperationDefinition]) -> str:
+    document = RegistryDocument(apiVersion="qa.runtime/v1", kind="OperationRegistry", operations=operations)
+    OperationRegistry(document)
+    return yaml.safe_dump(
+        document.model_dump(mode="json", by_alias=True, exclude_unset=True), allow_unicode=True, sort_keys=False
+    )
+
+
+def read_openapi(source: Path, service: str, *, contract_root: Path | None = None) -> OpenApiDraft:
+    """Parse and compile candidate reads without writing files or choosing an endpoint."""
     if not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", service):
         raise RuntimeFailure(
             ExitCode.INVALID_INPUT, "SERVICE_ID_INVALID", "service must be a lowercase identifier", source="authoring"
@@ -382,6 +419,7 @@ def import_openapi(
     operations: list[OperationDefinition] = []
     imported: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
+    responses = {}
     candidates: list[tuple[str, str, dict, dict]] = []
     for path, raw_item in document["paths"].items():
         if str(path).startswith("x-"):
@@ -407,7 +445,7 @@ def import_openapi(
             registry = OperationRegistry(
                 RegistryDocument(apiVersion="qa.runtime/v1", kind="OperationRegistry", operations=[definition])
             )
-            CatalogCompiler().compile(registry, compile_profile, HandlerRegistry([HttpOperationHandler(_NoIO())]))
+            compile_draft(registry, compile_profile)
         except (_Unsupported, ValidationError, RuntimeFailure) as error:
             reason = (
                 str(error)
@@ -417,6 +455,8 @@ def import_openapi(
             skipped.append({"path": path, "method": method.upper(), "reason": reason})
             continue
         operations.append(definition)
+        if resolver.origins.get(id(operation)) == resolver.source:
+            responses[definition.id] = operation["responses"]
         imported.append(
             {
                 "operationId": definition.id,
@@ -427,22 +467,29 @@ def import_openapi(
                 "runtimeManagedParameters": runtime_parameters,
             }
         )
-    # Check the combined document too: per-operation compile cannot detect duplicate IDs.
-    OperationRegistry(RegistryDocument(apiVersion="qa.runtime/v1", kind="OperationRegistry", operations=operations))
-    profile, profile_reason = _profile(document, service, imported)
+    return OpenApiDraft(document, resolver.hashes, operations, imported, skipped, responses)
+
+
+def import_openapi(
+    source: Path, destination: Path, service: str, *, contract_root: Path | None = None
+) -> dict[str, Any]:
+    """Write local drafts and a complete skipped-operation report into a new directory."""
+    source = source.expanduser()
+    draft = read_openapi(source, service, contract_root=contract_root)
+    profile, profile_reason = _profile(draft.document, service, draft.imported)
     destination = destination.expanduser().absolute()
     report: dict[str, Any] = {
-        "source": str(source.expanduser().absolute()),
-        "sourceSha256": hashlib.sha256(raw).hexdigest(),
-        "contractRoot": str(resolver.root) if resolver.root is not None else None,
-        "sourceFiles": [{"path": str(path), "sha256": checksum} for path, checksum in sorted(resolver.hashes.items())],
+        "source": str(source.absolute()),
+        "sourceSha256": draft.sources[source.resolve()],
+        "contractRoot": str(contract_root.expanduser().resolve()) if contract_root is not None else None,
+        "sourceFiles": [{"path": str(path), "sha256": checksum} for path, checksum in sorted(draft.sources.items())],
         "provenance": "unverified",
         "directory": str(destination),
         "service": service,
-        "imported": imported,
-        "skipped": skipped,
-        "importedCount": len(imported),
-        "skippedCount": len(skipped),
+        "imported": draft.imported,
+        "skipped": draft.skipped,
+        "importedCount": len(draft.imported),
+        "skippedCount": len(draft.skipped),
         "profile": "profiles/imported.yaml" if profile is not None else None,
         "profileReason": profile_reason,
         "limitations": [
@@ -459,13 +506,7 @@ def import_openapi(
         ],
     }
     files = {
-        "registry.yaml": yaml.safe_dump(
-            RegistryDocument(apiVersion="qa.runtime/v1", kind="OperationRegistry", operations=operations).model_dump(
-                mode="json", by_alias=True, exclude_unset=True
-            ),
-            allow_unicode=True,
-            sort_keys=False,
-        ),
+        "registry.yaml": registry_yaml(draft.operations),
         "import-report.json": json.dumps(report, ensure_ascii=False, indent=2) + "\n",
     }
     if profile is not None:
@@ -531,7 +572,7 @@ def compile_read(raw: bytes, service: str, operation_id: str, path: str) -> Oper
         registry = OperationRegistry(
             RegistryDocument(apiVersion="qa.runtime/v1", kind="OperationRegistry", operations=[definition])
         )
-        CatalogCompiler().compile(registry, profile, HandlerRegistry([HttpOperationHandler(_NoIO())]))
+        compile_draft(registry, profile)
         return definition
     except (ValueError, KeyError, TypeError, InvalidOperation, RecursionError, AttributeError, RuntimeFailure):
         raise RuntimeFailure(

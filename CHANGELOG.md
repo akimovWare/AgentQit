@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Create an offline workspace](docs/project-onboarding.md) from local OpenAPI
+  with `qa workspace onboard`. Review selected GETs, skipped declarations and
+  response schema links. Both import paths now preserve signed int32 bounds.
+
 - Try [per-fact planning](docs/obligation-planning.md) with explicit project
   budgets. Share a small catalog once or search with the registry or SQLite.
   Predict typed results after selection and verify coverage independently
