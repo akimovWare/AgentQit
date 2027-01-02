@@ -203,7 +203,7 @@ def test_numeric_exclusive_bounds_from_openapi_31_are_preserved(tmp_path) -> Non
     assert parameter.maximum == 100
 
 
-@pytest.mark.parametrize("numeric_format", ["int32", "int64", "float", "double"])
+@pytest.mark.parametrize("numeric_format", ["int64", "float", "double"])
 def test_numeric_formats_are_not_silently_dropped(tmp_path, numeric_format) -> None:
     document = _document()
     document["paths"]["/customers/{customerId}"]["get"]["parameters"] = [
@@ -413,3 +413,44 @@ def test_imported_profile_uses_runtime_url_validation(tmp_path, url):
     report, _, _ = _import(tmp_path, _document(servers=[{"url": url}]))
     assert report["importedCount"] == 1
     assert report["profile"] is None
+
+
+@pytest.mark.parametrize(
+    ("constraints", "low", "high"),
+    [
+        ({}, -2147483648, 2147483647),
+        ({"minimum": -4000000000, "maximum": 4000000000}, -2147483648, 2147483647),
+        ({"minimum": -3, "exclusiveMinimum": True, "maximum": 5, "exclusiveMaximum": True}, -2, 4),
+        ({"exclusiveMinimum": 0, "exclusiveMaximum": 12}, 1, 11),
+        ({"minimum": -3.3, "maximum": 2.6}, -3, 2),
+        ({"minimum": 0, "maximum": 0}, 0, 0),
+    ],
+)
+def test_int32_intersects_wire_and_schema_bounds(tmp_path, constraints, low, high):
+    document = _document()
+    document["components"]["parameters"]["CustomerId"]["schema"] = {"type": "integer", "format": "int32", **constraints}
+    report, directory, _ = _import(tmp_path, document)
+    assert not report["skipped"]
+    param = OperationRegistry.load(directory / "registry.yaml").get("getCustomer").parameters["customerId"]
+    assert param.value_type == "integer" and (param.minimum, param.maximum) == (low, high)
+    assert not param.exclusive_minimum and not param.exclusive_maximum
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"type": "string"},
+        {"type": "number"},
+        {"exclusiveMinimum": 2147483647},
+        {"minimum": 0.1, "maximum": 0.9},
+        {"exclusiveMaximum": -2147483648},
+        {"minimum": True},
+        {"maximum": 9007199254740993},
+        {"exclusiveMinimum": True},
+    ],
+)
+def test_invalid_int32_is_reported(tmp_path, changes):
+    document = _document()
+    document["components"]["parameters"]["CustomerId"]["schema"] = {"type": "integer", "format": "int32", **changes}
+    report, _, _ = _import(tmp_path, document)
+    assert not report["imported"] and len(report["skipped"]) == 1

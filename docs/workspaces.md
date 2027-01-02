@@ -4,6 +4,9 @@ A workspace connects an ordinary backend without building or installing a Python
 product package. Packaged plugins remain available for reusable integrations and
 custom composition. Both paths use the existing compiler and runtime.
 
+For a project with OpenAPI, [generate a GET-only workspace](project-onboarding.md)
+from the local contract with `qa workspace onboard`.
+
 ## First local checks
 
 With AgentQit installed (see [distribution](distribution.md)):

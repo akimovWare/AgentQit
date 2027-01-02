@@ -28,6 +28,15 @@ See [verification](verification.md).
 Profile filenames are user choices. `qa.yaml` and the generated `profile.yaml` use
 the same schema. Credentials remain in their explicitly selected external source.
 
+## Project authoring after 0.3.1
+
+[Workspace onboarding](project-onboarding.md) adds a local authoring command
+and a Python helper. The resulting workspace uses the existing v1 contracts.
+The review report is an authoring aid outside the runtime contracts. Existing
+workspace files and MCP tools are unchanged. Re-importing OpenAPI can now
+include additional integer `int32` operations. Review the new draft before
+replacing any approved operation list.
+
 ## Observatory demo after 0.3.1
 
 The [demo CLI](autonomous.md#which-goals-can-run) keeps the same arguments
