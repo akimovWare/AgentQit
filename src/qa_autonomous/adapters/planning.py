@@ -79,11 +79,11 @@ async def execute(
     if coverage.gaps:
         return coverage, None
     request = policy.request(profile.feature.key, request_id, digest(record))
-    contracts = policy.contracts
 
     async def checked_reader(ticket):
         sample = await reader(ticket)
-        if not contracts[ticket.binding.operation].accepts(sample.value):
+        contract = policy.contract(ticket.binding.operation, ticket.binding.capability if policy.named else None)
+        if contract is None or not contract.accepts(sample.value):
             raise rejected("INVALID_RESULT_TYPE")
         return sample
 

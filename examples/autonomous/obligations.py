@@ -6,8 +6,7 @@ import json
 from pathlib import Path
 
 from examples.autonomous.orders_cycle import review
-from qa_autonomous.adapters.cycles import SQLiteCycles
-from qa_autonomous.adapters.planning import execute, prepare
+from qa_autonomous.adapters.tasks import run_task
 from qa_autonomous.core.state import after
 from qa_autonomous.feature.cycle_state import Check, Profile, Sample, Ticket
 from qa_autonomous.feature.obligations import ProjectPolicy
@@ -148,20 +147,22 @@ async def run(settings: Path, state: Path, request_id: str) -> dict:
     profile = approved(registry)
     script = Script()
     try:
-        record = await prepare(TASK, profile.feature, policy, registry, script)
+        outcome = await run_task(
+            TASK,
+            policy=policy,
+            registry=registry,
+            profile=profile,
+            provider=script,
+            request_id=request_id,
+            state=state,
+            reader=read,
+            auditor=review,
+        )
     finally:
         await script.aclose()
-    coverage, cycle = await execute(
-        record,
-        task=TASK,
-        policy=policy,
-        registry=registry,
-        profile=profile,
-        request_id=request_id,
-        store=SQLiteCycles(state),
-        reader=read,
-        auditor=review,
-    )
+    record, coverage, cycle = outcome.proposal, outcome.coverage, outcome.cycle
+    if record is None:
+        return {"planning": outcome.work.status, "reason": outcome.work.reason, "report": None}
     return {
         "coverage": coverage.model_dump(mode="json"),
         "mode": record.plan.mode,

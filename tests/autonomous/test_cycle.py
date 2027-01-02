@@ -442,3 +442,36 @@ async def test_cli_cannot_resume_an_embedded_task_as_demo(tmp_path):
     plan = make_plan(read_brief("demo"), "pass").model_copy(update={"mode": "task"})
     run = await SQLiteStore(tmp_path / "qa.db").create(fixture(plan=plan))
     assert invoke(tmp_path, "resume", run.run_id, code=7)["code"] == "UNSUPPORTED_GOAL"
+
+
+@pytest.mark.anyio
+async def test_trial_import_runs_is_read_only(tmp_path):
+    from qa_autonomous.adapters.history import trial_import
+
+    path = tmp_path / "demo.db"
+    store = SQLiteStore(path)
+    run = await store.create(fixture())
+    with pytest.raises(RuntimeFailure) as exc:
+        await trial_import(path, instance="old", owner=run.owner)
+    assert exc.value.code == "REPORT_PENDING"
+    await runner(store, run).drive(run)
+    report = await store.report(run.run_id, run.owner)
+    original = path.read_bytes()
+    inventory = await trial_import(path, instance="old", owner=run.owner)
+    assert len(inventory) == 1 and inventory[0].store == "runs"
+    assert inventory[0].manifest_hash == digest(report["manifest"])
+    assert inventory[0].run_id == run.run_id and inventory[0].verdict == "PASS"
+    assert await trial_import(path, instance="old", owner=run.owner, expected=inventory) == inventory
+    with pytest.raises(RuntimeFailure) as exc:
+        await trial_import(path, instance="different", owner=run.owner, expected=inventory)
+    assert exc.value.code == "INVENTORY_CHANGED"
+    with pytest.raises(RuntimeFailure):
+        await trial_import(path, instance="old", owner="other")
+    assert original == path.read_bytes()
+    assert await store.report(run.run_id, run.owner) == report
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE runs SET request_id='changed'")
+    db.close()
+    with pytest.raises(RuntimeFailure) as exc:
+        await trial_import(path, instance="old", owner=run.owner)
+    assert exc.value.code == "CORRUPT_STATE"

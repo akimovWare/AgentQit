@@ -31,13 +31,27 @@ class ProjectPolicy(UniqueJSON, Message):
     def explicit(self) -> Self:
         if self.model.model_fields_set != set(Limits.model_fields):
             raise ValueError("Specify every model budget in the project policy")
-        if len(self.results) != len(self.contracts):
-            raise ValueError("An operation can have only one result contract")
+        if self.named:
+            names = {r.signal for r in self.results}
+            if None in names or len(names) != len(self.results):
+                raise ValueError("Name every signal uniquely, or use one unnamed contract per operation")
+        elif len({r.operation for r in self.results}) != len(self.results):
+            raise ValueError("An operation can have only one unnamed result contract")
         return self
 
     @property
+    def named(self) -> bool:
+        return any(r.signal is not None for r in self.results)
+
+    @property
     def contracts(self) -> dict[str, ResultContract]:
+        """Legacy operation lookup. Named policies require an explicit signal."""
+        if self.named:
+            raise rejected("SIGNAL_REQUIRED")
         return {item.operation: item for item in self.results}
+
+    def contract(self, operation: str | None, signal: str | None) -> ResultContract | None:
+        return next((r for r in self.results if (r.operation, r.signal) == (operation, signal)), None)
 
     @classmethod
     def load(cls, path: Path) -> Self:
@@ -68,7 +82,11 @@ class Obligation(Message):
     category: Literal["mandatory", "regression", "exploratory"]
     queries: tuple[Term, ...]
 
-    def required(self, policy: ProjectPolicy) -> bool:
+    @property
+    def projection(self) -> str | None:
+        return None
+
+    def required(self, policy: ProjectPolicy, feature: Feature | None = None) -> bool:
         return self.category == "mandatory" or (self.category == "regression" and policy.require_regression)
 
 
@@ -81,6 +99,27 @@ class Draft(UniqueJSON, Message):
         changes = {s.ref for s in feature.sources if s.kind == "change" and not s.unavailable}
         if not set(self.changes) <= changes or any(f.source not in rules or not f.behavior.strip() for f in self.facts):
             raise rejected("UNGROUNDED_ANALYSIS")
+
+
+class NamedFact(Obligation):
+    signal: Id | None
+
+    @property
+    def projection(self) -> str | None:
+        return self.signal
+
+    def required(self, policy: ProjectPolicy, feature: Feature | None = None) -> bool:
+        if feature is None:
+            raise rejected("MISSING_FEATURE")
+        if self.category == "regression":
+            return policy.require_regression
+        return self.category == "mandatory" and any(
+            (obj.source, obj.capability) == (self.source, self.signal) for obj in feature.objectives
+        )
+
+
+class NamedDraft(Draft):
+    facts: Annotated[tuple[NamedFact, ...], Field(min_length=1)]
 
 
 class Selection(Message):
@@ -99,7 +138,7 @@ class Selection(Message):
 class Plan(UniqueJSON, Message):
     policy: ProjectPolicy
     feature_ref: Fingerprint
-    draft: Draft
+    draft: NamedDraft | Draft
     mode: Literal["full", "search"]
     full_catalog_tokens: int | None
     predictions: Predictions
@@ -120,7 +159,7 @@ class Coverage(Message):
 
     covered: tuple[Id, ...]
     gaps: tuple[Gap, ...]
-    advisory: tuple[Obligation, ...]
+    advisory: tuple[NamedFact | Obligation, ...]
 
 
 def assess(plan: Plan, profile: Profile, registry: OperationRegistry) -> Coverage:
@@ -132,23 +171,25 @@ def assess(plan: Plan, profile: Profile, registry: OperationRegistry) -> Coverag
     if feature.incomplete or any(s.unavailable or not s.excerpt.strip() for s in feature.sources):
         raise rejected("INCOMPLETE_SOURCES")
     # Each prepared observation must be unambiguous without inspecting the predicted value.
+    if plan.policy.named != isinstance(plan.draft, NamedDraft):
+        raise rejected("INVALID_DRAFT")
     approved = {}
     for goal in feature.objectives:
         check = profile.check(goal.capability)
-        key = (goal.source, check.binding.operation)
+        key = (goal.source, check.binding.operation, goal.capability if plan.policy.named else None)
         if goal.factors or key in approved:
             raise rejected("UNSUPPORTED_OBLIGATION")
         approved[key] = (goal, check)
     selected = plan.selected()
-    contracts = plan.policy.contracts
+    contracts = {i: plan.policy.contract(op, plan.draft.facts[i].projection) for i, op in selected.items()}
     values = plan.predictions.values
-    if set(values) != {f"F{i}" for i, op in selected.items() if op in contracts}:
+    if set(values) != {f"F{i}" for i, contract in contracts.items() if contract is not None}:
         raise rejected("INVALID_PREDICTIONS")
     gaps = []
     advisory = []
     covered = []
     for i, fact in enumerate(plan.draft.facts):
-        if not fact.required(plan.policy):
+        if not fact.required(plan.policy, feature):
             advisory.append(fact)
             continue
         op = selected.get(i)
@@ -156,21 +197,21 @@ def assess(plan: Plan, profile: Profile, registry: OperationRegistry) -> Coverag
         if op is None:
             gaps.append(Gap(ref=ref, reason="NO_SELECTION"))
             continue
-        if (fact.source, op) not in approved:
+        if (fact.source, op, fact.projection) not in approved:
             gaps.append(Gap(ref=ref, reason="UNAPPROVED_OBSERVATION"))
             continue
-        goal, check = approved[fact.source, op]
+        goal, check = approved[fact.source, op, fact.projection]
         if (
             op not in registry.ids()
             or registry.get(op).mutating
             or digest(registry.describe(op)) != check.binding.definition_sha256
         ):
             gaps.append(Gap(ref=ref, reason="STALE_BINDING"))
-        elif op not in contracts:
+        elif contracts[i] is None:
             gaps.append(Gap(ref=ref, reason="MISSING_RESULT_CONTRACT"))
         elif values[f"F{i}"] is None:
             gaps.append(Gap(ref=ref, reason="UNKNOWN_EXPECTATION"))
-        elif not contracts[op].accepts(values[f"F{i}"]):
+        elif not contracts[i].accepts(values[f"F{i}"]):
             gaps.append(Gap(ref=ref, reason="RESULT_TYPE_CONFLICT"))
         elif canonical(values[f"F{i}"]) != canonical(check.expected):
             gaps.append(Gap(ref=ref, reason="EXPECTATION_CONFLICT"))

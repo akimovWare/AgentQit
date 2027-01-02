@@ -22,7 +22,8 @@ An expired reservation must restore availability without consuming physical
 stock. Look for three covered objectives, one advisory idea and two searches
 for the third fact. The script declines unrelated inventory tools and asks
 for `physical`. The resulting `stock.onhand` observation returns 8 where
-the requirement calls for 11. The audited report shows FAIL.
+the requirement calls for 11. The audited report shows FAIL. Repeating the command resumes the
+[durable task](task-ledger.md) without a second planning attempt.
 
 Copy the [example settings](../examples/autonomous/planning.json) to your
 project. Set `max_replans` to zero and use a fresh request ID. The third
@@ -59,7 +60,7 @@ the v1 workspace manifest and contains no credentials.
 | `model.timeout` | Seconds per model turn, from 1 to 180. |
 | `max_reads`, `max_reviews`, `seconds` | Existing execution limits of 1–200 reads, 1–20 reviews and 1–86,400 seconds. Planning precedes this clock. |
 | `require_regression` | Include additional proposed regression checks in the acceptance gate. Every approved profile objective stays mandatory under either setting. |
-| `results` | List of project-approved scalar result contracts, at most one per operation. |
+| `results` | Use one contract per operation or give every projected signal a unique name. |
 
 ### Choose a discovery mode
 
@@ -113,10 +114,35 @@ If you used an earlier experimental draft of this planner, add the mode,
 catalog budget, candidate cap and result contracts from the example.
 Regenerate the proposal and use a fresh request ID.
 
+### Check several signals from one operation
+
+For a compound rule give **every** result a distinct `signal` equal to a
+reader capability. The same operation can then serve separate objectives
+under the same source. For example, a project can define these results.
+
+```json
+[
+  {"operation":"stock.events","signal":"members","type":"string","description":"Ordered event IDs as ids_X_Y"},
+  {"operation":"stock.events","signal":"totalElements","type":"integer","description":"Total matching event count"}
+]
+```
+
+Pin two profile objectives, bindings and independent expected values before
+planning. The reader projects by `ticket.binding.capability`. Each projection
+gets its own evidence and may require a separate read. Keep the dataset stable
+across reads. The planner sees signal names and descriptions without the
+approved values. It assigns a matching signal or null to each proposed fact.
+Additional ideas outside the approved source and capability pairs are advisory
+even if labeled mandatory. Explicit regression policy still applies. An
+omitted or downgraded objective leaves a gap. Correct page members cannot
+cover an omitted or incorrect total. See the [offline scenario](../tests/lab/test_durable_tasks.py).
+
 ## Integrate with a host
 
 Use [the warehouse host](../examples/autonomous/obligations.py) as an
-example of the experimental Python interfaces.
+example of the experimental Python interfaces. Prefer
+[`run_task`](task-ledger.md) for durable intake and recovery. The lower-level
+interfaces below allow a host to manage its own persistence.
 
 1. Load a per-project policy and a reviewed feature snapshot. Pass a
    `SecretRedactor` with registered sensitive strings to both phases.
@@ -146,7 +172,7 @@ example of the experimental Python interfaces.
    request ID. Resume by calling `execute` with the saved record.
 
 This path supports direct, scalar observations with one unambiguous binding
-per source and operation. Use the supervised cycle for factor tables. The
+per source, operation and optional signal. Use the supervised cycle for factor tables. The
 planner can propose facts from prose. A host still needs approved objectives
 and independent expectations to authorize execution. Matching a source ID
 and predicted value cannot establish that every clause of free text was
