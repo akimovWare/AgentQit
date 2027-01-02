@@ -14,6 +14,7 @@ from qa_runtime.work import (
     Reconcile,
     Renew,
     Revoke,
+    Settle,
     WorkState,
     blocked,
 )
@@ -153,14 +154,15 @@ def transition(db, task: int, state: WorkState, command, now: int, event):
             raise blocked("ALREADY_DISPATCHED")
         db.execute("UPDATE assignments SET phase='sent' WHERE attempt=?", (attempt,))
         return event(db, task, command.command_id, "sent", item)
-    elif not isinstance(command, Complete) or current.phase != "sent":
+    elif not isinstance(command, (Complete, Settle)) or current.phase != "sent":
         raise blocked("NOT_DISPATCHED")
 
     _refund(db, task, current.reserve, command.used)
     evidence = command.evidence if isinstance(command, Reconcile) else None
-    phase = "recorded" if command.fact else "reconciled"
-    if command.fact:
-        db.execute("INSERT INTO results VALUES(?,?,?)", (task, item, command.fact))
+    fact = None if isinstance(command, Settle) else command.fact
+    phase = "settled" if isinstance(command, Settle) else "recorded" if fact else "reconciled"
+    if fact:
+        db.execute("INSERT INTO results VALUES(?,?,?)", (task, item, fact))
     db.execute(
         "UPDATE assignments SET phase=?,used=?,reconciliation=? WHERE attempt=?",
         (phase, command.used.model_dump_json(), evidence, attempt),
