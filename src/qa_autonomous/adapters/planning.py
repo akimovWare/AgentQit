@@ -6,19 +6,14 @@ from qa_autonomous.adapters.discovery import catalog_search
 from qa_autonomous.core.discovery import Candidate
 from qa_autonomous.feature.cycle import Journal, Reader, drive
 from qa_autonomous.feature.cycle_state import Cycle, Profile
-from qa_autonomous.feature.obligations import Coverage, Plan, ProjectPolicy, assess
+from qa_autonomous.feature.obligations import Coverage, ProjectPolicy, ProposalRecord, assess
 from qa_autonomous.feature.planning import Counter, propose
 from qa_autonomous.feature.workflow import Auditor
-from qa_autonomous.sdk.completion import Provider, Recording, Replay
+from qa_autonomous.sdk.completion import Provider, Replay
 from qa_autonomous.sdk.design import Feature
-from qa_autonomous.sdk.messages import Message, UniqueJSON, digest, rejected
+from qa_autonomous.sdk.messages import digest, rejected
 from qa_runtime.registry import OperationRegistry
 from qa_runtime.security import SecretRedactor
-
-
-class ProposalRecord(UniqueJSON, Message):
-    plan: Plan
-    recording: Recording
 
 
 async def prepare(

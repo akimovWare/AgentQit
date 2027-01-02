@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [Assign work and read the local board](docs/work-host.md) with bounded
+  reservations, fenced results and project event cursors. Build QA context
+  from authorized facts while retaining a full independent audit.
+  Existing work files require an [explicit upgrade](docs/task-ledger.md#upgrade-a-v1-work-database).
+
 - [Accept tasks before planning](docs/task-ledger.md), replay decisions,
   track versioned cards and inspect legacy reports without modifying them.
   Check multiple [named signals](docs/obligation-planning.md#check-several-signals-from-one-operation)

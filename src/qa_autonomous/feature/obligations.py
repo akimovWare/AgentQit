@@ -9,6 +9,7 @@ from qa_autonomous.core.discovery import SearchPolicy
 from qa_autonomous.feature.advice import Limits
 from qa_autonomous.feature.cycle_state import Profile, Request
 from qa_autonomous.feature.results import Predictions, ResultContract
+from qa_autonomous.sdk.completion import Recording
 from qa_autonomous.sdk.design import Feature, Fingerprint, Gap
 from qa_autonomous.sdk.messages import Id, Message, Operation, Text, UniqueJSON, canonical, digest, rejected
 from qa_runtime.registry import OperationRegistry
@@ -152,6 +153,11 @@ class Plan(UniqueJSON, Message):
             if item.operation is not None:
                 selected[item.fact] = item.operation
         return selected
+
+
+class ProposalRecord(UniqueJSON, Message):
+    plan: Plan
+    recording: Recording
 
 
 class Coverage(Message):

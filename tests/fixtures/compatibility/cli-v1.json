@@ -326,6 +326,34 @@
       "task",
       "--output",
       "--help"
+    ],
+    "qa work": [
+      "--help"
+    ],
+    "qa work board": [
+      "--limit",
+      "--after-request",
+      "--at",
+      "--output",
+      "--help"
+    ],
+    "qa work show": [
+      "request_id",
+      "--output",
+      "--help"
+    ],
+    "qa work events": [
+      "--after",
+      "--limit",
+      "--output",
+      "--help"
+    ],
+    "qa work history": [
+      "request_id",
+      "--after",
+      "--limit",
+      "--output",
+      "--help"
     ]
   },
   "help": {
@@ -346,6 +374,7 @@
       "product Create and validate product packages from local contracts.",
       "run Create and inspect private local evidence journals.",
       "auto Manage evidence-based QA runs. Local profiles use a synthetic observatory.",
+      "work Inspect the local project board and its event stream.",
       "auth Explicit local login to the credential provider.",
       "workspace Use local catalogs without installing a product package.",
       "browser Explicit browser provisioning; offline checks never install browsers."
@@ -402,6 +431,15 @@
       "--upload <str> HTTP file or raw input as KEY=PATH. Repeatable.",
       "--output <str> [default: json]",
       "--help Show this message and exit."
+    ],
+    "qa work": [
+      "Usage: qa work [OPTIONS] COMMAND [ARGS]...",
+      "Inspect the local project board and its event stream.",
+      "--help Show this message and exit.",
+      "board List work. Continue a page with --after-request and the original cursor in --at.",
+      "show Show a task, its dependencies and remaining work.",
+      "events Read changes after a project cursor.",
+      "history Read a single task's history."
     ]
   }
 }

@@ -28,6 +28,14 @@ See [verification](verification.md).
 Profile filenames are user choices. `qa.yaml` and the generated `profile.yaml` use
 the same schema. Credentials remain in their explicitly selected external source.
 
+## Local work database after 0.3.1
+
+The experimental task ledger uses internal schema 2. Stop hosts and follow
+the [explicit work upgrade](task-ledger.md#upgrade-a-v1-work-database) for
+existing version 1 work files. This change leaves execution journals and
+the CLI result envelope intact. The [project board](work-host.md) adds
+read-only commands under `qa work`.
+
 ## Project authoring after 0.3.1
 
 [Workspace onboarding](project-onboarding.md) adds a local authoring command

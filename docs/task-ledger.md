@@ -9,6 +9,10 @@ The host authenticates that owner and controls all write access. These Python
 objects are private to the host. Never expose the store or its proposals to
 a provider or an unauthenticated client.
 
+For project snapshots, event cursors, worker assignments and bounded QA
+decisions see the [local host guide](work-host.md). Existing work databases
+require an [explicit upgrade](#upgrade-a-v1-work-database).
+
 ## Which store answers which question?
 
 | Question | Authority |
@@ -90,8 +94,35 @@ This is single-host bookkeeping. Plan edits do not authorize new reads.
 The prepared cycle executes the original approved plan only. A different
 version cannot resume an unfinished cycle. Finish or reconcile execution
 before editing. A follow-up after publication leaves the original verdict
-intact and requires a separate decision to execute. Worker leases, automatic
-replanning, network access to the board and a GUI are outside this scope.
+intact and requires a separate decision to execute. The host can assign
+follow-up work through the [worker API](work-host.md#assign-work).
+
+## Upgrade a v1 work database
+
+New work databases use schema version 2. An existing version 1 work file
+returns `WORK_UPGRADE_REQUIRED` until the operator upgrades it. Finish
+active work, stop all hosts, and make a verified private backup of the file
+pair with any sidecars. Run this from the matching environment on the work
+file only. Substitute the actual private work file for the example.
+
+```sh
+export QA_CLI_WORK_STORE="$PWD/.agentqit/planning.db.work.db"
+python - <<'PYTHON'
+import asyncio
+import os
+from pathlib import Path
+from qa_runtime.adapters.sqlite_work import SQLiteWork
+
+asyncio.run(SQLiteWork(Path(os.environ["QA_CLI_WORK_STORE"])).upgrade())
+PYTHON
+```
+
+The transaction adds opaque event positions, worker and budget tables.
+It preserves the original task IDs, plans, command receipts and event order.
+Running it again is safe. Verify the board and history before restarting.
+For rollback, stop all writers, retain the changed files and restore the
+original backup pair with a compatible version. Do not downgrade in place.
+The execution journal and published bundles keep their existing format.
 
 ## Trial import of historical reports
 
