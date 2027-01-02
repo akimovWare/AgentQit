@@ -6,6 +6,10 @@ permissions before every dispatch, verifies returned facts and owns the
 clock. Keep command objects, attempts, proposals and audits private.
 A work assignment grants no product or network permissions.
 
+For a provider that selects one read at a time, use the
+[adaptive read host](adaptive-reads.md). Its journal owns dispatch and
+plan revisions. The board and recovery methods below use the same file.
+
 ## Read a project
 
 Run the [warehouse example](obligation-planning.md#run-the-offline-example)

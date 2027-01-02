@@ -33,6 +33,7 @@ from qa_runtime.work import (
     Result,
     Revision,
     Revoke,
+    Settle,
     Submission,
     WorkState,
     blocked,
@@ -220,7 +221,7 @@ def _apply(db, task, key, command, command_id, now):
 
     if state.status != "planned":
         raise blocked("PLAN_NOT_FOUND")
-    if isinstance(command, (EnableWorkers, Claim, Renew, Dispatch, Revoke, Complete, Reconcile)):
+    if isinstance(command, (EnableWorkers, Claim, Renew, Dispatch, Revoke, Complete, Settle, Reconcile)):
         return workers.transition(db, task, state, command, now, _event)
     if isinstance(command, Finding):
         if Result(card=command.parent, fact=command.fact) not in state.results:
@@ -288,11 +289,21 @@ def _begin(db, entry):
     return _state(db, key), True
 
 
-def _command(db, key, command, clock):
+def _command(db, key, command, clock, *, journal=False):
     command_id = "decide" if isinstance(command, Decision) else command.command_id
     if not isinstance(command, Decision) and command_id in {"submit", "decide"}:
         raise blocked("RESERVED_COMMAND")
     task = _task(db, key)["id"]
+    # A journal owns its claims and plan. Only revocation and accounting for
+    # uncertain I/O may enter from the regular worker API.
+    recovery = isinstance(command, Revoke) or (isinstance(command, Reconcile) and command.fact is None)
+    if not journal and not recovery:
+        if isinstance(command, Settle):
+            raise blocked("INTERNAL_COMMAND")
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='decision_runs'").fetchone() and (
+            db.execute("SELECT 1 FROM decision_runs WHERE task=?", (task,)).fetchone()
+        ):
+            raise blocked("JOURNAL_REQUIRED")
     stamp = _fingerprint(command)
     old = db.execute(
         """SELECT e.*,c.input_hash FROM commands c JOIN events e ON e.sequence=c.sequence

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Choose the next read](docs/adaptive-reads.md) from projected evidence,
+  correct rejected choices and resume at a settled step. Compare a detail
+  collection with a page and confirm differences within project budgets.
+
 - [Assign work and read the local board](docs/work-host.md) with bounded
   reservations, fenced results and project event cursors. Build QA context
   from authorized facts while retaining a full independent audit.

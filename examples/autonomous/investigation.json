@@ -1,0 +1,8 @@
+{
+  "budget": {"calls": 10, "tokens": 6000, "reads": 8},
+  "repairs": 2,
+  "max_stalls": 3,
+  "timeout": 30,
+  "freshness": 600,
+  "context_units": 8000
+}

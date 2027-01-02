@@ -154,6 +154,12 @@ class Revoke(WorkerCommand):
     """Revoke one grant. The host checks worker permissions separately."""
 
 
+class Settle(WorkerCommand):
+    """Charge one journalled step without marking the whole card as done."""
+
+    used: Budget
+
+
 class Complete(WorkerCommand):
     used: Budget
     fact: Hash
